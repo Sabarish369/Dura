@@ -1,0 +1,31 @@
+{
+  "ocrCues": ["\\b(pass(word|code)|pin|otp|cvv|cvc)\\b","\\b(one[ -]?time (code|password)|verification code|security code|card number|credit card|debit card)\\b","\\bsign[ -]?in\\b.{0,100}\\b(email|phone|username|account)\\b"],
+  "processBlocklist": [
+    "1Password",
+    "Bitwarden",
+    "KeePass",
+    "LastPass",
+    "Dashlane",
+    "Keychain"
+  ],
+  "titleRegex": [
+    "InPrivate",
+    "Incognito",
+    "Private[ -]Browsing",
+    "bank",
+    "payment|checkout|credit card|debit card",
+    "\\b(?:otp|2fa|mfa)\\b|one[ -]?time|verif(?:y|ication)|security code",
+    "sign[ -]?in|password|verification code"
+  ],
+  "excludeCaptureFlag": "WDA_EXCLUDEFROMCAPTURE",
+  "blockPasswordElements": true,
+  "killHotkey": "Ctrl+Alt+Shift+D",
+  "confirm_settings": [
+    "Defender",
+    "Firewall",
+    "UAC",
+    "Remote Desktop",
+    "Windows Update",
+    "developer mode"
+  ]
+}

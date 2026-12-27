@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self';style-src 'self' 'unsafe-inline';script-src 'self' 'wasm-unsafe-eval';connect-src 'self' https://*.picovoice.ai;img-src 'self' data:;media-src 'self'"><title>Dura Desktop</title>
+<link rel="stylesheet" href="../vendor/liquid-glass/liquid-glass.css"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="motion.css"></head>
+<body data-pulse>
+<main>
+<form id="settings" hidden>
+<header><strong aria-label="dura"><svg class="brandMark" viewBox="0 0 78 80" aria-hidden="true"><path d="M10 10 H38 A30 30 0 0 1 38 70 H10 Z" fill="none" stroke="currentColor" stroke-width="14" stroke-linejoin="round"/>
+    <circle cx="34" cy="40" r="8" fill="currentColor"/></svg><span class="wordmark" aria-hidden="true">dura</span></strong><span>Desktop</span><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
+<nav id="sections" aria-label="Settings sections">
+<button type="button" aria-pressed="true" data-panel="general"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M3 10h18M9 10v10"/></svg>General</button>
+<button type="button" aria-pressed="false" data-panel="audio"><svg viewBox="0 0 24 24"><path d="M3 10v4m5-9v14m4-17v20m5-16v12m4-8v4"/></svg>Voice</button>
+<button type="button" aria-pressed="false" data-panel="advanced"><svg viewBox="0 0 24 24"><path d="M3 7h7m4 0h7M3 17h12m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="17" cy="17" r="2"/></svg>Advanced</button>
+</nav><section id="general" class="pane">
+<div id="profile"><button type="button" id="googleLogin">Sign in to Google</button> <span id="browserLabel">Close the private window when done</span></div>
+<label>Browser<select id="browser"><option value="electron">Electron · default</option><option value="brave">Brave · separate profile</option></select></label>
+<label>Assistant<select id="mode"><option value="live">Gemini Live · voice and text</option><option value="rest">Gemini REST · voice turns and text</option><option value="ollama">Ollama · local text</option></select></label>
+<div id="cloud"><label>Gemini API key<input id="key" type="password" autocomplete="off" placeholder="Enter your API key"></label><label class="check"><input type="checkbox" id="clear"> Remove saved key</label></div>
+<div id="local" hidden><label>Local endpoint<input id="endpoint" type="url"></label><label>Installed model<input id="model"></label></div>
+<label class="check"><input type="checkbox" id="memory" checked> Local memory</label>
+<label class="check"><input type="checkbox" id="desktop"> Allow desktop app and Windows controls (Beta)</label>
+<label class="check"><input id="chime" type="checkbox" checked> Completion sound</label>
+</section><section id="audio" class="pane" hidden><div id="permissions"><button type="button" id="microphone">Microphone</button><button type="button" id="access">Desktop</button></div>
+<div id="voice">
+<div class="tools"><button id="checkLive" type="button">Test Live</button><button type="button" id="quota">AI Studio limits</button><button type="button" id="resetLive" class="icon" title="Reset Live model priority" aria-label="Reset Live model priority"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg></button></div>
+<div id="health" role="status">Checks Gemini setup without microphone audio or page content.</div>
+<details><summary>Google Docs API · optional</summary><input type="password" autocomplete="off" id="docsToken" placeholder="OAuth access token"><label><input type="checkbox" id="removeDocs"> Remove token</label></details><div id="wakeStatus"></div><details><summary>Porcupine access key</summary><input type="password" autocomplete="off" id="pv"></details>
+<label class="check"><input id="quiet" type="checkbox"> No-Interrupt by default</label>
+<label class="check"><input id="wake" type="checkbox"> Listen locally for “Hey Dura”</label>
+<button type="button" id="record">Record phrase</button> <button type="button" id="forget">Forget</button>
+</div>
+</section><section id="advanced" class="pane" hidden>
+<div id="runMenu"><div><strong>Run log</strong> <span id="runOutcome"></span><button type="button" id="runExport">Export run log</button></div>
+<label class="check"><input type="checkbox" id="runDetail"> Detailed log for next run</label></div><details open><summary>Connection</summary><div id="connectionSettings"></div></details><div id="extraSettings"></div></section><p id="help">Live sends audio and requested page context to Google. A local wake match starts Live, including accidental matches.</p>
+<footer><button type="button" id="quit">Quit Dura</button><button type="button" id="demo">Try offline demo</button><button id="save">Save settings</button></footer>
+</form>
+<div id="strip" hidden><div><span id="metrics">Open a page to measure DOM</span></div><div id="trace"></div><div id="backend">Electron · persistent profile</div><div id="modelTrace"></div><div id="connection"></div><div id="download"></div><div id="diagnostic"></div></div>
+<div id="osLine" role="status" hidden></div>
+<aside id="activity" hidden>
+<button id="activityToggle" aria-expanded="false" aria-controls="items">
+<span id="siteBadge" aria-hidden="true"></span>
+<span id="info"><span id="phase">In progress</span><span id="taskLine" role="status"></span></span>
+<span id="count"></span><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
+</button>
+<div id="track"><div></div></div>
+<div id="items" hidden></div></aside>
+<div id="message" role="status" hidden></div>
+<section id="pill">
+<button id="orb" aria-keyshortcuts="Alt+D" aria-label="Start or interrupt Dura"><svg class="brandMark" viewBox="0 0 78 80" aria-hidden="true"><path d="M10 10 H38 A30 30 0 0 1 38 70 H10 Z" fill="none" stroke="currentColor" stroke-width="14" stroke-linejoin="round"/>
+    <circle cx="34" cy="40" r="8" fill="currentColor"/></svg><span class="wordmark" aria-hidden="true">dura</span><svg id="motionGlyph" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12"/><path d="m9 16 5 5 10-11"/></svg><div id="wave"></div></button>
+<span id="status">Idle</span><input id="request" placeholder="Ask Dura…" autocomplete="off" spellcheck="false" aria-label="Request">
+<button id="pause" class="icon" hidden title="Pause task" aria-label="Pause task" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button><button id="retryLive" hidden>Retry Live</button><button id="talk" hidden>Talk</button><button class="icon" id="micMute" hidden aria-label="Mute microphone" aria-pressed="false" title="Mute microphone"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/><path class="slash" d="M3 3l18 18"/></svg></button>
+<button class="icon" id="mute" aria-label="No interrupt" title="Block interruptions" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg></button>
+<button class="icon" id="telemetry" title="Telemetry" aria-label="Telemetry" aria-pressed="false" aria-controls="strip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></button>
+<button class="icon" id="gear" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6m5 0h7M3 17h10m5 0h3"/><circle cx="11" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg></button><button class="icon" id="end" aria-label="Stop and collapse" title="Stop and collapse"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+</section>
+<div id="runIndicator" hidden role="status">Detailed log · Recording</div>
+<dialog id="runPreview" aria-label="Export run log"><header><strong>Run log</strong><button id="runClose" aria-label="Close preview">×</button></header>
+<select id="runPicker" aria-label="Select a run"></select>
+<p id="runCount"></p><pre id="runText"></pre>
+<footer><button id="runCopy">Copy summary</button><button id="runSave">Save to Desktop</button></footer></dialog>
+</main>
+<script src="../vendor/siriwave/siriwave.umd.js"></script><script src="stateMachine.js"></script><script src="audioEngine.js"></script><script src="wakeWord.js"></script><script src="restRecorder.js"></script><script src="orbUI.js"></script><script src="motion.js"></script><script src="runLogUI.js"></script></body></html>

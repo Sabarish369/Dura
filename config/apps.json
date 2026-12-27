@@ -1,0 +1,288 @@
+{
+  "whatsapp": {
+    "label": "WhatsApp",
+    "processes": [
+      "WhatsApp.exe",
+      "WhatsApp.Root.exe"
+    ],
+    "names": [
+      "WhatsApp",
+      "Microsoft WhatsApp"
+    ],
+    "family": "5319275A.WhatsAppDesktop_cv1g1gvanyjgm",
+    "titles": [
+      "WhatsApp"
+    ],
+    "uri": "whatsapp:",
+    "excludeProcesses": [
+      "msedgewebview2"
+    ]
+  },
+  "telegram": {
+    "label": "Telegram",
+    "processes": [
+      "Telegram"
+    ],
+    "names": [
+      "Telegram",
+      "Microsoft Telegram"
+    ]
+  },
+  "teams": {
+    "label": "Teams",
+    "processes": [
+      "Teams",
+      "ms-teams"
+    ],
+    "names": [
+      "Teams",
+      "Microsoft Teams"
+    ]
+  },
+  "slack": {
+    "label": "Slack",
+    "processes": [
+      "Slack"
+    ],
+    "names": [
+      "Slack",
+      "Microsoft Slack"
+    ]
+  },
+  "discord": {
+    "label": "Discord",
+    "processes": [
+      "Discord"
+    ],
+    "names": [
+      "Discord",
+      "Microsoft Discord"
+    ]
+  },
+  "spotify": {
+    "label": "Spotify",
+    "processes": [
+      "Spotify"
+    ],
+    "names": [
+      "Spotify",
+      "Microsoft Spotify"
+    ]
+  },
+  "notepad": {
+    "label": "Notepad",
+    "processes": [
+      "Notepad"
+    ],
+    "names": [
+      "Notepad",
+      "Microsoft Notepad"
+    ]
+  },
+  "calculator": {
+    "label": "Calculator",
+    "processes": [
+      "CalculatorApp",
+      "Calculator"
+    ],
+    "names": [
+      "Calculator",
+      "Microsoft Calculator"
+    ]
+  },
+  "explorer": {
+    "label": "Explorer",
+    "processes": [
+      "explorer"
+    ],
+    "names": [
+      "Explorer",
+      "Microsoft Explorer"
+    ],
+    "classes": [
+      "CabinetWClass"
+    ],
+    "classRequired": true
+  },
+  "settings": {
+    "label": "Settings",
+    "processes": [
+      "SystemSettings"
+    ],
+    "names": [
+      "Settings",
+      "Microsoft Settings"
+    ]
+  },
+  "word": {
+    "label": "Word",
+    "processes": [
+      "WINWORD"
+    ],
+    "names": [
+      "Word",
+      "Microsoft Word"
+    ]
+  },
+  "excel": {
+    "label": "Excel",
+    "processes": [
+      "Excel"
+    ],
+    "names": [
+      "Excel",
+      "Microsoft Excel"
+    ]
+  },
+  "vs code": {
+    "label": "VS Code",
+    "processes": [
+      "Code"
+    ],
+    "names": [
+      "Visual Studio Code"
+    ]
+  },
+  "visual studio code": {
+    "label": "VS Code",
+    "processes": [
+      "Code"
+    ],
+    "names": [
+      "Visual Studio Code"
+    ]
+  },
+  "powerpoint": {
+    "label": "PowerPoint",
+    "processes": [
+      "POWERPNT"
+    ],
+    "names": [
+      "PowerPoint",
+      "Microsoft PowerPoint"
+    ]
+  },
+  "outlook": {
+    "label": "Outlook",
+    "processes": [
+      "Outlook"
+    ],
+    "names": [
+      "Outlook",
+      "Microsoft Outlook"
+    ]
+  },
+  "onenote": {
+    "label": "OneNote",
+    "processes": [
+      "OneNote"
+    ],
+    "names": [
+      "OneNote",
+      "Microsoft OneNote"
+    ]
+  },
+  "paint": {
+    "label": "Paint",
+    "processes": [
+      "mspaint"
+    ],
+    "names": [
+      "Paint",
+      "Microsoft Paint"
+    ]
+  },
+  "snipping tool": {
+    "label": "Snipping Tool",
+    "processes": [
+      "SnippingTool"
+    ],
+    "names": [
+      "Snipping Tool",
+      "Microsoft Snipping Tool"
+    ]
+  },
+  "chrome": {
+    "label": "Chrome",
+    "processes": [
+      "Chrome"
+    ],
+    "names": [
+      "Google Chrome"
+    ]
+  },
+  "google chrome": {
+    "label": "Chrome",
+    "processes": [
+      "Chrome"
+    ],
+    "names": [
+      "Google Chrome"
+    ]
+  },
+  "file explorer": {
+    "label": "Explorer",
+    "processes": [
+      "explorer"
+    ],
+    "names": [
+      "Explorer",
+      "Microsoft Explorer"
+    ],
+    "classes": [
+      "CabinetWClass"
+    ],
+    "classRequired": true
+  },
+  "calc": {
+    "label": "Calculator",
+    "processes": [
+      "CalculatorApp",
+      "Calculator"
+    ],
+    "names": [
+      "Calculator",
+      "Microsoft Calculator"
+    ]
+  },
+  "cmd": {
+    "label": "cmd",
+    "processes": [
+      "cmd"
+    ],
+    "names": [
+      "cmd",
+      "Microsoft cmd"
+    ]
+  },
+  "command prompt": {
+    "label": "cmd",
+    "processes": [
+      "cmd"
+    ],
+    "names": [
+      "cmd",
+      "Microsoft cmd"
+    ]
+  },
+  "snippingtool": {
+    "label": "Snipping Tool",
+    "processes": [
+      "SnippingTool"
+    ],
+    "names": [
+      "Snipping Tool",
+      "Microsoft Snipping Tool"
+    ]
+  },
+  "windows settings": {
+    "label": "Settings",
+    "processes": [
+      "SystemSettings"
+    ],
+    "names": [
+      "Settings",
+      "Microsoft Settings"
+    ]
+  }
+}

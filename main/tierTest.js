@@ -1,0 +1,61 @@
+
+const assert=require('node:assert/strict');
+const fallback=require('./actionFallback');
+module.exports=async function test(b,queue,url,report){
+ let g;
+ const run=(name,args={})=>{if(process.argv.includes('--tiers-only'))require('fs').appendFileSync(process.env.DURA_REPORT+'.trace',name+'\n');return queue.enqueue(g,{name,args})};
+ if(!b.available(b.current))await b.open(url);else await b.current.wc.loadURL(url);
+ await b.settle();g=queue.start('Test controls');
+ const wc=b.current.wc;
+ if(!b.current.remote){b.current.win.show();b.current.win.focus();wc.focus();await b.settle()}
+ const evalPage=async expression=>(await wc.debugger.sendCommand('Runtime.evaluate',{expression,returnByValue:true})).result.value;
+ const build=async(html,setup='')=>evalPage("document.body.innerHTML="+JSON.stringify(html)+";"+setup+";true");
+ await build('<div id="root"></div>',"window.events=[];window.s=document.querySelector('#root').attachShadow({mode:'open'});s.innerHTML='<input aria-label=\"Project name\"><button>Open project</button>';s.querySelector('button').onclick=()=>events.push('click');s.querySelector('button').ondblclick=()=>events.push('double');s.querySelector('input').onkeydown=e=>events.push(e.key)");
+ const context=await run('getPageContext');
+ assert.equal(context.controls.length,0);
+ assert.match(context.accessibility.yaml,/Project name/);
+ const role=(action,text)=>run('actByRole',{role:'textbox',name:'Project name',action,text});
+ await role('fill','Shadow value');
+ await role('press','Enter');
+ assert.equal(await evalPage("s.querySelector('input').value"),'Shadow value');
+ await run('actByRole',{role:'button',name:'Open project',action:'dblclick'});
+ assert.equal(await evalPage('events.join()'),'Enter,click,click,double');
+ await build('<button onclick="window.tapped=true">Refresh panel</button>');
+ const id=(await run('getPageContext')).controls[0].id;
+ await evalPage("document.querySelector('button').outerHTML=document.querySelector('button').outerHTML");
+ assert.equal((await run('clickElement',{id})).tier,2);
+ assert(await evalPage('window.tapped'));
+ report.push(b.backend+' Playwright YAML, shadow DOM fill, press, double click and stale DOM recovery passed');
+ await build('<canvas width="400" height="180"></canvas>',"window.actions=[];document.querySelector('canvas').onmousedown=e=>actions.push(e.button);document.querySelector('canvas').oncontextmenu=e=>e.preventDefault()");
+ const missing=await run('actByRole',{role:'button',name:'Unlabelled region',action:'click'});
+ assert.equal(missing.tier,3);
+ const img=fallback.takeImage(b,g);
+ assert(img&&img.startsWith('/9j/')&&missing.width<=1280);
+ assert(!fallback.takeImage(b,g));
+ assert((await run('inspectScreenVisual')).alreadyCaptured);
+ const pos={x:Math.floor(60*missing.width/await evalPage('innerWidth')),y:Math.floor(50*missing.height/await evalPage('innerHeight'))};
+ await run('clickAtXY',{...pos,rightClick:true});
+ assert.equal(await evalPage('actions.join()'),'2');
+ await build('<input style="width:280px;height:120px">');
+ await run('getAriaSnapshot');await run('inspectScreenVisual');fallback.takeImage(b,g);
+ await run('typeAfterClickXY',{x:Math.round(pos.x*1000/missing.width),y:Math.round(pos.y*1000/missing.height),coordinateSpace:'normalized',text:'Image target'});
+ assert.equal(await evalPage('document.querySelector("input").value'),'Image target');
+ await build('<canvas></canvas>',"document.body.style.margin='0';window.hits=0;const box=document.querySelector('canvas');box.width=innerWidth;box.height=innerHeight;box.getContext('2d').fillRect(175*innerWidth/320,45*innerHeight/200,60*innerWidth/320,60*innerHeight/200);box.onclick=e=>{if(e.clientX*320/innerWidth>=175&&e.clientX*320/innerWidth<235&&e.clientY*200/innerHeight>=45&&e.clientY*200/innerHeight<105)hits++}");
+ for(const y of [375,260]){
+   await run('inspectScreenVisual');fallback.takeImage(b,g);
+   await run('clickAtXY',{coordinateSpace:'normalized',x:640,y});
+ }
+ assert.equal(await evalPage('window.hits'),2);
+ report.push(b.backend+' both normalized Gemini square coordinates hit the intended canvas region');
+ await build('<input type=password>');
+ await assert.rejects(b.perform('inspectScreenVisual',{},g),/PRIVACY_PAUSE/);
+ await build('<input aria-label="Verification code">');
+ assert(await b.sensitive());
+ await build('<input autocomplete=username>');
+ assert(!await b.sensitive());
+ await build('<div id="captcha">Verify you are human</div>');
+ await assert.rejects(b.perform('inspectScreenVisual',{},g),/manual input/);
+ await build('<p>Done</p>');
+ report.push(b.backend+' one JPEG, right click, coordinate typing, password, verification code and challenge protection passed');
+ await run('completeGoal');
+};

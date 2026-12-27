@@ -1,0 +1,242 @@
+{
+  "STALE_ELEMENT_REINDEX_REQUIRED": {
+    "class": "stale_state",
+    "reasonCode": "STALE_ELEMENT_REINDEX_REQUIRED",
+    "retryable": true,
+    "recovery": "reindex"
+  },
+  "Page changed": {
+    "class": "stale_state",
+    "reasonCode": "STALE_ELEMENT_REINDEX_REQUIRED",
+    "retryable": true,
+    "recovery": "reindex"
+  },
+  "Page changed during privacy check": {
+    "class": "stale_state",
+    "reasonCode": "PAGE_CHANGED_DURING_PRIVACY_CHECK",
+    "retryable": true,
+    "recovery": "reindex"
+  },
+  "ELEMENT_NOT_FOUND": {
+    "class": "stale_state",
+    "reasonCode": "ELEMENT_NOT_FOUND",
+    "retryable": true,
+    "recovery": "reindex"
+  },
+  "Not editable": {
+    "class": "stale_state",
+    "reasonCode": "NOT_EDITABLE",
+    "retryable": true,
+    "recovery": "reindex"
+  },
+  "No media": {
+    "class": "stale_state",
+    "reasonCode": "NO_MEDIA",
+    "retryable": true,
+    "recovery": "reindex"
+  },
+  "Navigation timed out": {
+    "class": "transient",
+    "reasonCode": "NAVIGATION_TIMEOUT",
+    "retryable": true,
+    "recovery": "wait_idle"
+  },
+  "NAVIGATION_TIMEOUT": {
+    "class": "transient",
+    "reasonCode": "NAVIGATION_TIMEOUT",
+    "retryable": true,
+    "recovery": "wait_idle"
+  },
+  "WAITING_FOR_NAVIGATION": {
+    "class": "transient",
+    "reasonCode": "WAITING_FOR_NAVIGATION",
+    "retryable": true,
+    "recovery": "wait_idle"
+  },
+  "Document editor still loading. Continue in the open tab.": {
+    "class": "transient",
+    "reasonCode": "DOCUMENT_EDITOR_STILL_LOADING_CONTINUE_IN_THE_OPEN_TAB",
+    "retryable": true,
+    "recovery": "wait_idle"
+  },
+  "PRIVACY_PAUSE": {
+    "class": "safety",
+    "reasonCode": "PRIVACY_PAUSE",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "Privacy check unavailable": {
+    "class": "safety",
+    "reasonCode": "PRIVACY_CHECK_UNAVAILABLE",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "Protected field": {
+    "class": "safety",
+    "reasonCode": "PROTECTED_FIELD",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "ACCESSIBILITY_PERMISSION_REQUIRED": {
+    "class": "safety",
+    "reasonCode": "ACCESSIBILITY_PERMISSION_REQUIRED",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "Protected tab. Leave the source or manual window open.": {
+    "class": "safety",
+    "reasonCode": "PROTECTED_TAB_LEAVE_THE_SOURCE_OR_MANUAL_WINDOW_OPEN",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "LOGIN_REQUIRED": {
+    "class": "safety",
+    "reasonCode": "LOGIN_REQUIRED",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "CAPTCHA": {
+    "class": "safety",
+    "reasonCode": "CAPTCHA",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "2FA": {
+    "class": "safety",
+    "reasonCode": "2FA",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "PAYMENT_REQUIRED": {
+    "class": "safety",
+    "reasonCode": "PAYMENT_REQUIRED",
+    "retryable": false,
+    "recovery": "pause"
+  },
+  "Cancelled": {
+    "class": "aborted",
+    "reasonCode": "CANCELLED",
+    "retryable": false,
+    "recovery": "abort"
+  },
+  "Action cancelled": {
+    "class": "aborted",
+    "reasonCode": "ACTION_CANCELLED",
+    "retryable": false,
+    "recovery": "abort"
+  },
+  "Goal stopped": {
+    "class": "aborted",
+    "reasonCode": "GOAL_STOPPED",
+    "retryable": false,
+    "recovery": "abort"
+  },
+  "HTTP(S) addresses only": {
+    "class": "capability",
+    "reasonCode": "HTTP_S_ADDRESSES_ONLY",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Open a web page first": {
+    "class": "capability",
+    "reasonCode": "OPEN_A_WEB_PAGE_FIRST",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Invalid typing request": {
+    "class": "capability",
+    "reasonCode": "INVALID_TYPING_REQUEST",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "No active browser window. Open a page first.": {
+    "class": "capability",
+    "reasonCode": "NO_ACTIVE_BROWSER_WINDOW_OPEN_A_PAGE_FIRST",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "No active browser tab. Open a page first.": {
+    "class": "capability",
+    "reasonCode": "NO_ACTIVE_BROWSER_TAB_OPEN_A_PAGE_FIRST",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Internal operation": {
+    "class": "capability",
+    "reasonCode": "INTERNAL_OPERATION",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Specify one window": {
+    "class": "capability",
+    "reasonCode": "SPECIFY_ONE_WINDOW",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Research tab still active or needed. Cleanup runs after the item is saved.": {
+    "class": "capability",
+    "reasonCode": "RESEARCH_TAB_STILL_ACTIVE_OR_NEEDED_CLEANUP_RUNS_AFTER_THE_I",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Invalid tab action": {
+    "class": "capability",
+    "reasonCode": "INVALID_TAB_ACTION",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Unknown window action": {
+    "class": "capability",
+    "reasonCode": "UNKNOWN_WINDOW_ACTION",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Open a page first": {
+    "class": "capability",
+    "reasonCode": "OPEN_A_PAGE_FIRST",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Invalid adapter method": {
+    "class": "capability",
+    "reasonCode": "INVALID_ADAPTER_METHOD",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Invalid direction": {
+    "class": "capability",
+    "reasonCode": "INVALID_DIRECTION",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Unsupported action": {
+    "class": "capability",
+    "reasonCode": "UNSUPPORTED_ACTION",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "No usable evidence": {
+    "class": "capability",
+    "reasonCode": "NO_USABLE_EVIDENCE",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Docs transfer stopped. Check the document already opened for this request.": {
+    "class": "capability",
+    "reasonCode": "DOCS_TRANSFER_STOPPED_CHECK_THE_DOCUMENT_ALREADY_OPENED_FOR_",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Document creation needs attention. Check the open tab.": {
+    "class": "capability",
+    "reasonCode": "DOCUMENT_CREATION_NEEDS_ATTENTION_CHECK_THE_OPEN_TAB",
+    "retryable": false,
+    "recovery": "replan"
+  },
+  "Check the new document title, content and tab choice": {
+    "class": "capability",
+    "reasonCode": "CHECK_THE_NEW_DOCUMENT_TITLE_CONTENT_AND_TAB_CHOICE",
+    "retryable": false,
+    "recovery": "replan"
+  }
+}

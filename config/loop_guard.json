@@ -1,0 +1,12 @@
+{
+  "patterns": [
+    "\\b(?:i['’]ll|i will|let me|i['’]m going to|going to|one moment|hold on|just a sec|im going to|give me a sec(?:ond)?)\\b.{0,85}\\b(?:look|search|check|find|open|research|get|pull up|read|fetch|browse|navigate|verify)\\b",
+    "(?:voy a|déjame)\\s+(?:buscar|abrir|leer)|je vais (?:chercher|ouvrir)|我来(?:搜索|查找)"
+  ],
+  "nudgeThreshold": 2,
+  "forceToolThreshold": 3,
+  "stopThreshold": 4,
+  "maxForcedTurns": 2,
+  "maxCombinedRemindersPerGoal": 3,
+  "nudgeText": "Do not describe what you will do. Call the appropriate tool now."
+}

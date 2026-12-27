@@ -1,0 +1,62 @@
+
+const assert=require('node:assert/strict');
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+module.exports=async function waitTest(b,queue,win,socket,ipc,until,report){
+ const wc=b.current.wc,origin=b.fixtureOrigin,originalUrl=wc.getURL();
+ const send=packet=>socket.receive(packet);
+ const read=code=>wc.executeJavaScript(code);
+ const previous=await read('document.body.innerHTML');
+ b.fixtureOrigin=new URL(originalUrl).origin;
+ const native=wc.debugger.sendCommand.bind(wc.debugger);
+ let screenshots=0;
+ wc.debugger.sendCommand=(cmd,...args)=>{if(cmd==='Page.captureScreenshot')screenshots++;return native(cmd,...args)};
+ try{
+   await read("history.replaceState(null,'','/gemini');document.body.innerHTML='<model-response>Previous answer</model-response><button aria-label=\"Send message\">Send</button>';document.querySelector('button').onclick=()=>window.promptSent=true;true");
+   await b.settle();
+   const {controls}=await b.page('getPageContext');
+   await ipc('text','Send the Gemini prompt and wait');
+   const frameCount=socket.frames.length;
+   send({toolCall:{functionCalls:[{id:'wait-test',name:'clickElement',args:{id:controls[0].id}}]}});
+   await until(()=>b.aiWait);
+   assert(await read('window.promptSent'));
+   const g=queue.currentGoal;
+   await delay(3100);
+   assert(b.aiWait,'Returned a stale previous answer');
+   await read("document.body.insertAdjacentHTML('beforeend','<button aria-label=\"Stop generating\">Stop</button><model-response><div class=\"model-response-text\">Draft</div></model-response>');true");
+   await delay(17500);
+   assert(queue.pending()===g&&b.aiWait&&socket.readyState===1);
+   await win.webContents.executeJavaScript("desktop.audio('AAAA',true)");
+   await delay(100);
+   assert.equal(socket.frames.length,frameCount,'Unexpected outgoing Live traffic during local poll');
+   await read("document.querySelector('[aria-label^=Stop]').remove();true");
+   await delay(1400);
+   const lastEdit=Date.now();
+   await read("document.querySelector('.model-response-text').innerText='Final';true");
+   await until(()=>socket.frames.slice(frameCount).some(f=>f.toolResponse),8000);
+   const result=socket.frames.slice(frameCount).find(f=>f.toolResponse).toolResponse.functionResponses[0].response.result.response;
+   assert.equal(result.preview,'Final');assert.equal(result.textLength,5);
+   assert(result.waitedMs>=24000&&Date.now()-lastEdit>=2500);
+   assert.equal(screenshots,0);
+   assert.equal(b.aiWait,null);
+   assert((await b.perform('waitForAiResponse',{})).waitedMs<1500);
+   report.push('Gemini slow send waited '+result.waitedMs+' ms. Prior answer ignored, equal-length rewrite reset stability, no screenshots or outgoing Live frames during polling. Survived idle timer (mock Live).');
+   await read("history.replaceState(null,'','/chatgpt');document.body.innerHTML='<article data-message-author-role=\"assistant\">Prior</article><button data-testid=\"stop-button\">Stop</button>';true");
+   await b.settle();
+   await assert.rejects(b.perform('waitForAiResponse',{timeoutMs:700}),/timed out/);
+   assert(!b.aiWait);
+   const chat=b.perform('waitForAiResponse',{site:'chatgpt',timeoutMs:9000});
+   await delay(700);
+   await read("document.querySelector('button').remove();document.querySelector('article').innerText='A'.repeat(150);true");
+   const r=await chat;
+   assert(r.waitedMs>=3200&&r.site==='chatgpt'&&r.textLength===150&&r.preview.length===120);
+   await assert.rejects(b.perform('waitForAiResponse',{site:'gemini'}),/requested/);
+   report.push('ChatGPT stop-button gate, timeout, active-site check and 120-character preview passed.');
+   send({toolCall:{functionCalls:[{name:'completeGoal',id:'wait-complete',args:{summary:'Wait finished'}}]}});
+   await until(()=>queue.currentGoal.status==='DONE');
+ }finally{
+   wc.debugger.sendCommand=native;
+   b.fixtureOrigin=origin;
+   await read('history.replaceState(null,"",'+JSON.stringify(originalUrl)+');document.body.innerHTML='+JSON.stringify(previous)+';true');
+   await b.settle();
+ }
+};

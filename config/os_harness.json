@@ -1,0 +1,12 @@
+{
+  "launch": {"pollMs":250,"idleMs":8000,"waitMs":60000,"watchdogMs":20000,"totalMs":90000},
+  "vlm_model": "gemini:gemini-3.1-flash-lite",
+  "vlm_fallback_enabled": true,
+  "cloud_screenshots_enabled": false,
+  "sparse_threshold": 4,
+  "frame_max_width": 1024,
+  "frame_diff_threshold": 0.002,
+  "takeover_mouse_threshold_px": 4,
+  "app_response_timeout_ms": 1500,
+  "settings_cache_enabled": true
+}
