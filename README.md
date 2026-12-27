@@ -2,7 +2,11 @@
 
 A Windows voice and text assistant for working in a visible browser and controlling desktop apps. Dura can research in split view, transfer an AI response into Google Docs, and work through a checklist. Windows control and visual navigation are in beta.
 
-**[Windows downloads](https://github.com/Sabarish369/Dura/releases) · [Build status](https://github.com/Sabarish369/Dura/actions/workflows/windows.yml) · [Report an issue](https://github.com/Sabarish369/Dura/issues)**
+**[Download Dura for Windows x64 · 236 MB](https://github.com/Sabarish369/Dura/releases/download/v3.2.0-beta.11/Dura-Windows-x64.zip)**
+
+Extract the ZIP and run **Dura.exe**. This is an unsigned beta.
+
+**[All releases](https://github.com/Sabarish369/Dura/releases) · [Build status](https://github.com/Sabarish369/Dura/actions/workflows/windows.yml) · [Report an issue](https://github.com/Sabarish369/Dura/issues)**
 
 ## Install on Windows
 
