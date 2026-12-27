@@ -2,7 +2,17 @@
 // No planner, screenshots or API calls. Only a DOM evaluation in the source tab.
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const ready=new WeakMap();
-const DEFAULT_TIMEOUT=180000;
+const DEFAULT_TIMEOUT=30000;
+const pending=new WeakMap();
+const timeoutError=()=>Error('AI wait timed out. Conversation kept open. Do not resend the prompt or copy a partial answer.');
+async function boundedRead(b,tab,site,deadline){
+ let timer;
+ try{
+   return await Promise.race([read(b,tab,site),new Promise((_,reject)=>{
+     timer=setTimeout(()=>reject(timeoutError()),Math.max(1,deadline-Date.now()));
+   })]);
+ }finally{clearTimeout(timer)}
+}
 function detect(b,tab=b.current){
  if(!tab||!b.available(tab))return;
  const u=new URL(tab.wc.getURL());
@@ -13,12 +23,14 @@ function detect(b,tab=b.current){
 function observe(site){
  const gemini=site==='gemini';
  const visible=e=>e.getClientRects().length&&e.checkVisibility({checkVisibilityCSS:true,checkOpacity:true});
- const blocks=[...document.querySelectorAll(gemini?'model-response,[data-test-id="model-response"],.model-response-text':'[data-message-author-role="assistant"]')].filter(el=>!gemini||!el.parentElement?.closest('model-response,[data-test-id="model-response"],.model-response-text'));
+ const outer=gemini?'model-response,[data-test-id="model-response"]':'[data-message-author-role="assistant"]';
+ const selector=gemini&&!document.querySelector(outer)?'message-content,.model-response-text':outer;
+ const blocks=[...document.querySelectorAll(selector)].filter(el=>!el.parentElement?.closest(selector)&&!el.closest('user-query,[data-message-author-role="user"],[hidden],nav,aside')&&el.getClientRects().length);
  const last=blocks.at(-1);
  const body=last?.querySelector(gemini?'.model-response-text,message-content':'.markdown')||last;
  const user=[...document.querySelectorAll(gemini?'user-query,[data-test-id="user-query"]':'[data-message-author-role="user"]')].at(-1);
  const awaiting=!!user&&(!last||!!(last.compareDocumentPosition(user)&Node.DOCUMENT_POSITION_FOLLOWING));
- const selectors='button[aria-label*="Stop" i],button[data-testid="stop-button"],[data-is-streaming="true"]'+(gemini?', [aria-busy="true"], mat-spinner, mat-progress-spinner, [role=progressbar], .loading-spinner, .response-loading, [data-test-id="loading-spinner"]':'');
+ const selectors='button[aria-label^="Stop" i]:not([aria-label*="reading" i]):not([aria-label*="audio" i]),button[data-testid="stop-button"],[data-is-streaming="true"]'+(gemini?', [aria-busy="true"], mat-spinner, mat-progress-spinner, [role=progressbar], .loading-spinner, .response-loading, [data-test-id="loading-spinner"]':'');
  const busy=[...document.querySelectorAll(selectors)].some(visible);
  return {count:blocks.length,text:body?.innerText?.trim()||'',awaiting,busy};
 }
@@ -44,7 +56,8 @@ async function waitForAiResponse(b,{site='auto',timeoutMs=DEFAULT_TIMEOUT}={},ba
  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>2147483647)throw Error('Use a positive timeout in milliseconds');
  if(b.aiWait)throw Error('Already waiting for the active answer');
  site=detected;
- const start=Date.now(),end=start+timeoutMs;
+ const start=Date.now(),end=start+Math.min(timeoutMs,DEFAULT_TIMEOUT);
+ baseline??=pending.get(tab);
  const token=b.aiWait={site,tab};
  let previous,stableSince=0,polls=0,lastSecond=-1;
  const cached=ready.get(tab);
@@ -54,7 +67,7 @@ async function waitForAiResponse(b,{site='auto',timeoutMs=DEFAULT_TIMEOUT}={},ba
      const second=Math.floor((Date.now()-start)/1000);
      if(second!==lastSecond){b.emit('aiWait',{site,seconds:second});lastSecond=second}
      let state;
-     try{state=await read(b,tab,site)}catch(e){if(!transient(e))throw e}
+     try{state=await boundedRead(b,tab,site,end)}catch(e){if(!transient(e))throw e}
      const now=Date.now();
      if(now>=end)break;
      const fresh=state&&(!baseline||state.count>baseline.count||state.text!==baseline.text);
@@ -67,13 +80,14 @@ async function waitForAiResponse(b,{site='auto',timeoutMs=DEFAULT_TIMEOUT}={},ba
        const same=!baseline&&lastSecond===0&&cached&&cached.url===tab.wc.getURL()&&cached.text===state.text&&cached.count===state.count&&ready.get(tab)===cached;
        if(same||polls>=5&&now-stableSince>=2500){
          check(b,tab,site);
+         pending.delete(tab);
          ready.set(tab,{url:tab.wc.getURL(),count:state.count,text:state.text});
          return {ok:true,site,waitedMs:now-start,textLength:state.text.length,preview:state.text.slice(0,120)};
        }
      }
      await delay(Math.max(0,Math.min(500,end-Date.now())));
    }
-   throw Error('AI wait timed out. Conversation kept open. Do not resend the prompt or copy a partial answer.');
+   throw timeoutError();
  }finally{
    if(b.aiWait===token){b.aiWait=null;b.emit('aiWait',null)}
  }
@@ -81,7 +95,7 @@ async function waitForAiResponse(b,{site='auto',timeoutMs=DEFAULT_TIMEOUT}={},ba
 async function submit(b,fn){
  const tab=b.current,site=detect(b,tab);
  if(!site)return fn();
- const before=await read(b,tab,site);
+ const before=await boundedRead(b,tab,site,Date.now()+DEFAULT_TIMEOUT);
  if(before.busy)throw Error('An answer is already generating. Wait before submitting another prompt.');
  ready.delete(tab);
  let result;
@@ -90,7 +104,17 @@ async function submit(b,fn){
    result={submitRequested:true};
  }
  if(result?.executed===false||result?.cleared||result?.alreadyEmpty||result?.submitRequested===false)return result;
- const response=await waitForAiResponse(b,{site},{tab,...before});
+ pending.set(tab,{tab,...before});
+ const response=await waitForAiResponse(b,{site});
  return {...(typeof result==='object'?result:{}),submitRequested:true,response};
 }
-module.exports={detect,submit,waitForAiResponse};
+async function confirmReady(b,tab,site){
+ const cached=ready.get(tab);
+ if(!cached)throw Error('AI wait required before copying.');
+ const state=await boundedRead(b,tab,site,Date.now()+3000);
+ if(state.busy||state.awaiting||!state.text||cached.url!==tab.wc.getURL()||cached.count!==state.count||cached.text!==state.text){
+   ready.delete(tab);
+   throw Error('AI wait stopped. The answer changed during copying. Leave the conversation open.');
+ }
+}
+module.exports={detect,submit,waitForAiResponse,confirmReady};

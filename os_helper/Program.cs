@@ -24,6 +24,19 @@ partial class Program {
  [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
  [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
  [DllImport("user32")] static extern bool GetWindowDisplayAffinity(IntPtr h,out uint flag);
+ [DllImport("advapi32",EntryPoint="GetTokenInformation")]static extern bool ReadIntegrity(IntPtr token,int kind,IntPtr data,int length,out int used);
+ [DllImport("advapi32")]static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+ [DllImport("advapi32")]static extern IntPtr GetSidSubAuthority(IntPtr sid,int index);
+ static bool HighIntegrity(IntPtr token){
+   var data=Marshal.AllocHGlobal(256);
+   try{
+     if(!ReadIntegrity(token,25,data,256,out _))return true;
+     var sid=Marshal.ReadIntPtr(data);
+     if(sid==0)return true;
+     int count=Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+     return count==0||Marshal.ReadInt32(GetSidSubAuthority(sid,count-1))>=0x3000;
+   }finally{Marshal.FreeHGlobal(data);}
+ }
  [DllImport("kernel32")] static extern IntPtr OpenProcess(int access,bool inherit,int pid);
  [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
  [DllImport("advapi32")] static extern bool OpenProcessToken(IntPtr p,int mask,out IntPtr token);
@@ -33,10 +46,10 @@ partial class Program {
  static bool Elevated(int pid){
    var h=OpenProcess(4096,false,pid);if(h==0)return true;
    try{if(!OpenProcessToken(h,8,out var t))return true;
-     try{return !GetTokenInformation(t,20,out var e,4,out _)||e!=0;}finally{CloseHandle(t);}
+     try{return !GetTokenInformation(t,20,out var e,4,out _)||e!=0||HighIntegrity(t);}finally{CloseHandle(t);}
    }finally{CloseHandle(h);}
  }
- record Window(string hwnd,int pid,string title,string processName,bool active,bool elevated,uint? displayAffinity,bool excludeFromCapture,bool blocked,string privacyRuleId=null);
+ record Window(string hwnd,int pid,string title,string processName,bool active,bool elevated,uint? displayAffinity,bool excludeFromCapture,bool blocked,string privacyRuleId=null,bool passwordScanComplete=false);
  static string[] denied;static Regex[] titles;
  static Window Info(IntPtr h){
    GetWindowThreadProcessId(h,out var pid);
@@ -44,6 +57,8 @@ partial class Program {
    var name=proc.ProcessName;var buf=new StringBuilder(4096);
    GetWindowText(h,buf,4096);var title=buf.ToString();
    var elevated=Elevated(pid);uint? flag=GetWindowDisplayAffinity(h,out var f)?f:null;
+   // Display affinity is defined on the top-level window, not its hosted views.
+   if(flag==null&&GetAncestor(h,2) is var owner&&owner!=0&&owner!=h&&GetWindowDisplayAffinity(owner,out var inherited))flag=inherited;
    var blocked=elevated||flag!=0||title.Length>=4095||denied.Contains(name,StringComparer.OrdinalIgnoreCase)||titles.Any(t=>t.IsMatch(title))||
      Regex.IsMatch(name,@"^(msedge|brave|firefox|opera|Dura|consent|cmd|powershell|pwsh|WindowsTerminal|CredentialUIBroker)$",RegexOptions.IgnoreCase);
    return new(h.ToString(),pid,blocked?"":title,name,h==GetForegroundWindow(),elevated,flag,flag==17,blocked,blocked&&titles.Any(t=>t.IsMatch(title))?(Regex.IsMatch(title,"InPrivate|Incognito|Private[ -]Browsing",RegexOptions.IgnoreCase)?"incognito_window":"title_pattern"):null);
@@ -52,14 +67,14 @@ partial class Program {
    ["Scroll"]=ScrollPattern.Pattern,["set_range"]=RangeValuePattern.Pattern,["Invoke"]=InvokePattern.Pattern,["Value"]=ValuePattern.Pattern,["Toggle"]=TogglePattern.Pattern,["ExpandCollapse"]=ExpandCollapsePattern.Pattern,
    ["Selection"]=SelectionPattern.Pattern,["Select"]=SelectionItemPattern.Pattern,["Window"]=WindowPattern.Pattern,["Text"]=TextPattern.Pattern
  };
- record Node(string id,string name,string controlType,string automationId,double[] rect,string[] patterns,string state,bool enabled,double? value=null,double? min=null,double? max=null);
+ record Node(string id,string name,string controlType,string automationId,double[] rect,string[] patterns,string state,bool enabled,double? value=null,double? min=null,double? max=null,bool focused=false);
  static Dictionary<string,(A el,Node data)> cache=new();
  static Window bound;
  static string Id(A el)=>string.Join(".",el.GetRuntimeId());
  static Node Read(A el){
    var c=el.Current;if(c.IsPassword)throw new GuardStop("password_element");
    var type=c.ControlType?.ProgrammaticName?.Split('.').Last()??"Unknown";
-   var name=type is "Edit" or "Document"?"":c.Name??"";
+   var name=type is "Edit" or "Document"?FieldLabel(c.Name,c.HelpText):c.Name??"";
    var r=c.BoundingRectangle;var p=new List<string>();var state="";
    foreach(var pair in patterns){
      if(!el.TryGetCurrentPattern(pair.Value,out var value)||value==null)continue;
@@ -71,11 +86,25 @@ partial class Program {
    }
    return new(Id(el),name[..Math.Min(180,name.Length)],type,c.AutomationId,r.IsEmpty?[]:[r.X,r.Y,r.Width,r.Height],p.ToArray(),state,c.IsEnabled);
  }
+ // A recent clean snapshot can satisfy preflight only. Every dispatch still scans live.
+ static long proofAt;
+ static Window proof;
+ static readonly HashSet<string> scanned=new();
  static void Protect(A root){
-   if(root.Current.IsPassword||root.FindFirst(TreeScope.Descendants,new PropertyCondition(A.IsPasswordProperty,true))!=null)
-     throw new GuardStop("password_element");
+   string key=string.Join(".",root.GetRuntimeId());
+   if(scanned.Contains(key))return;
+   var timer=Stopwatch.StartNew();
+   int count=0;
+   void Visit(A node,int depth){
+     if(depth>8||++count>500||timer.ElapsedMilliseconds>400)throw new GuardStop("target_not_readable");
+     if(node.Current.IsPassword)throw new GuardStop("password_element");
+     var walker=TreeWalker.RawViewWalker;
+     for(var c=walker.GetFirstChild(node);c!=null;c=walker.GetNextSibling(c))Visit(c,depth+1);
+   }
+   Visit(root,0);scanned.Add(key);
  }
  static object Handle(JsonElement q){
+   scanned.Clear();
    var op=q.GetProperty("op").GetString();
    if(op=="clock")return new {frequency=Stopwatch.Frequency};
    var desktop=OpenInputDesktop(0,false,1);if(desktop==0)throw new GuardStop("secure_desktop","Can't control admin windows. Your turn.");
@@ -90,7 +119,16 @@ partial class Program {
    var clock=Stopwatch.StartNew();var h=(IntPtr)long.Parse(q.GetProperty("hwnd").GetString());var w=Info(h);
    if(w.elevated)throw new GuardStop("elevated_window","Can't control admin windows. Your turn.");
    if(w.blocked||!IsWindowVisible(h))throw new GuardStop(w.blocked?"privacy_window_blocked":"wrong_target_window");
-   var content=Content(h,w);var root=A.FromHandle(h);Protect(root);if(content!=h)Protect(A.FromHandle(content));
+   var content=Content(h,w);var root=A.FromHandle(h);
+   if(op=="tree")return Snapshot(root,w,content,clock);
+   bool recent=op=="validate"&&proof!=null&&proof.hwnd==w.hwnd&&proof.pid==w.pid&&
+     proof.title==w.title&&proof.processName==w.processName&&Environment.TickCount64-proofAt<250;
+   if(!recent){
+     proof=null;
+     Protect(root);foreach(var view in HostedViews(h))Protect(A.FromHandle(view));
+   }
+   if(op!="validate")proof=null;
+   if(op=="validate")return new{window=w with {passwordScanComplete=true},contentProcess=content==h?w.processName:Info(content).processName};
    if(op=="snap"){
      if(w.pid!=q.GetProperty("pid").GetInt32()||w.title!=q.GetProperty("title").GetString()||IsIconic(h)||IsZoomed(h))throw new InvalidOperationException("Window changed");
      int x=q.GetProperty("x").GetInt32(),y=q.GetProperty("y").GetInt32(),width=q.GetProperty("width").GetInt32(),height=q.GetProperty("height").GetInt32();
@@ -99,7 +137,7 @@ partial class Program {
      if(!GetWindowRect(h,out var r)||r.left!=x||r.top!=y||r.right-x!=width||r.bottom-y!=height)throw new InvalidOperationException("Window placement unverified");
      return new {dispatched=true};
    }
-   if(op=="tree")return Snapshot(content==h?root:A.FromHandle(content),w,content,clock);
+
    if(op=="drive" && bound!=null && bound.pid==w.pid && bound.title==w.title && bound.hwnd==w.hwnd)return Drive(h,w,q);
    if(op=="point" && bound!=null && bound.pid==w.pid && bound.title==w.title && bound.hwnd==w.hwnd)return PointInfo(h,w,q);
    if(op=="capture" && bound!=null && bound.pid==w.pid && bound.title==w.title && bound.hwnd==w.hwnd)return Capture(h,w,q.GetProperty("width").GetInt32(),q);
@@ -139,13 +177,7 @@ partial class Program {
      }
      case InvokePattern i:
        if(w.processName.Equals("explorer",StringComparison.OrdinalIgnoreCase)){
-         bool safe=false;
-         dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-         foreach(dynamic view in shell.Windows()){
-           if((long)view.HWND!=h.ToInt64())continue;
-           dynamic entry=view.Document.Folder.ParseName(current.name);
-           if(entry!=null&&entry.IsFolder&&!entry.IsLink&&entry.IsFileSystem&&(string)entry.Name==current.name)safe=true;
-         }
+         bool safe=VerifyFolder(h,current.name);
          if(!safe)throw new InvalidOperationException("Could not verify an Explorer folder.");
        }
        i.Invoke();break;
@@ -159,12 +191,40 @@ partial class Program {
        if(current.controlType is not ("Edit" or "Document"))throw new InvalidOperationException("Unsupported text target");
        if(!string.IsNullOrWhiteSpace(val.Current.Value))throw new InvalidOperationException("Text field is not empty");
        GuardField(target);
-       val.SetValue(q.GetProperty("value").GetString());break;
+       var requested=q.GetProperty("value").GetString();
+       if(q.TryGetProperty("searchField",out var search)&&search.GetBoolean()){
+         if(current.controlType!="Edit"||current.name is not ("Search" or "Search or start new chat")||GetForegroundWindow()!=h)
+           throw new GuardStop("wrong_target_window");
+         target.SetFocus();
+         GuardField(target);
+         if(!target.Current.HasKeyboardFocus||GetForegroundWindow()!=h||!string.IsNullOrWhiteSpace(val.Current.Value))throw new GuardStop("wrong_target_window");
+         val.SetValue(requested);
+         return new{dispatched=true,verified=val.Current.Value==requested};
+       }
+       val.SetValue(requested);break;
      default:throw new InvalidOperationException("Unsupported UIA pattern");
    }
    return new {dispatched=true};
  }
- static void Reply(bool ok,object result,string error=null,string reasonCode=null)=>Console.WriteLine(JsonSerializer.Serialize(new {ok,result,error,reasonCode,qpc=Stopwatch.GetTimestamp()}));
+ static bool VerifyFolder(IntPtr h,string name){
+   bool found=false;
+   var worker=new Thread(()=>{
+     var refs=new Stack<object>();
+     dynamic Hold(object obj){if(obj!=null&&Marshal.IsComObject(obj))refs.Push(obj);return obj;}
+     try{
+       dynamic shell=Hold(Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")));
+       dynamic views=Hold(shell.Windows());
+       for(int i=0;i<views.Count;i++){
+         dynamic view=Hold(views.Item(i));if(view==null||(long)view.HWND!=h.ToInt64())continue;
+         dynamic doc=Hold(view.Document),folder=Hold(doc.Folder),entry=Hold(folder.ParseName(name));
+         found=entry!=null&&entry.IsFolder&&!entry.IsLink&&entry.IsFileSystem&&(string)entry.Name==name;break;
+       }
+     }catch{found=false;}finally{while(refs.TryPop(out var obj))try{Marshal.ReleaseComObject(obj);}catch{}}
+   }){IsBackground=true};
+   worker.SetApartmentState(ApartmentState.STA);worker.Start();return worker.Join(1500)&&found;
+ }
+ static long requestId;
+ static void Reply(bool ok,object result,string error=null,string reasonCode=null)=>Console.WriteLine(JsonSerializer.Serialize(new {id=requestId,ok,result,error,reasonCode,qpc=Stopwatch.GetTimestamp()}));
  [MTAThread] static void Main(string[] args){
    if(args.SequenceEqual(new[]{"--tree-test"})){Fixture();return;}
    if(args.SequenceEqual(new[]{"--filter-test"})){
@@ -184,7 +244,7 @@ partial class Program {
    }catch{Reply(false,null,"Privacy configuration unavailable");return;}
    Reply(true,new {frequency=Stopwatch.Frequency});
    while(Console.ReadLine() is string line){
-     try{using var doc=JsonDocument.Parse(line);Reply(true,Handle(doc.RootElement));}
+     try{using var doc=JsonDocument.Parse(line);requestId=doc.RootElement.TryGetProperty("requestId",out var rid)?rid.GetInt64():0;Reply(true,Handle(doc.RootElement));}
      catch(ElementNotAvailableException){Reply(false,null,"UIA control disappeared");}
      catch(GuardStop e){Reply(false,null,e.Message,e.Code);}
      catch(InvalidOperationException e){Reply(false,null,e.Message);}

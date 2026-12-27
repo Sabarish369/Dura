@@ -36,10 +36,10 @@ async function fallbackCommand({signal,image,request,context,completed=[],feedba
     const calls=json.candidates?.[0]?.content?.parts?.filter(part=>part.functionCall).map(part=>part.functionCall)||[];
     if(!calls.length){
       const text=json.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('').trim();
+      if(feedback?.checklist?.pending)return null;
       if(text||forceTools)return {reply:text||''};
     }
     if(feedback?.checklist?.pending){
-      if(!calls.length&&json.candidates?.[0]?.content?.parts?.some(p=>p.text?.trim()))return null;
       if(calls.length===1&&calls[0].name==='completeGoal')return null;
     }
     if(calls.length!==1)throw Error('Expected one Gemini tool call');
@@ -54,14 +54,22 @@ async function fallbackCommand({signal,image,request,context,completed=[],feedba
     }
     return {name,args};
   }
-  const raw=local?json.message.content:json.candidates[0].content.parts[0].text;
+  const raw=local?json?.message?.content:json?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if(!raw?.trim())throw Error('No usable planner response');
   let parsed;
   try{parsed=JSON.parse(raw)}catch(error){
+    if(feedback?.checklist?.pending)return null;
     if(raw?.trim()&&!/^[{[]/.test(raw.trim()))return {reply:raw};
     if(local&&feedback?.checklist?.pending&&raw?.trim())return null;
     throw error;
   }
   const {action,operation,...args}=parsed;
+  if(feedback?.checklist?.pending&&['completeGoal','done','none'].includes(action))return null;
+  const spec=DURA_TOOLS.flatMap(group=>group.functionDeclarations||[]).find(f=>f.name===action);
+  for(const [name,field] of Object.entries(spec?.parameters?.properties||{})){
+    const value=name==='action'?operation:args[name];
+    if(value!=null&&field.enum&&!field.enum.includes(value))throw Error('Invalid planner option');
+  }
   if(action==='forget'&&args.memoryId)return {name:action,args:{id:args.memoryId}};
   if(action==='completeGoal')return {name:action,args:{summary:args.summary||args.reply}};
   if(action==='done')return parsed.reply?{reply:String(parsed.reply).slice(0,350)}:null;

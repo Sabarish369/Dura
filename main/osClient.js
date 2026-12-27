@@ -1,9 +1,9 @@
 const {spawn}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),readline=require('node:readline');
 const {now,handshake}=require('./osTelemetry');
 function client(kill,onTakeover=()=>{}){
- let child,waiter,offset,tail=Promise.resolve();
+ let child,waiter,offset,reader,sequence=0,tail=Promise.resolve();
  function close(){
-   const p=child;child=null;
+   const p=child;child=null;reader?.close();reader=null;
    if(p&&!p.killed)p.kill('SIGKILL');
    waiter?.reject(Error('Windows helper stopped'));
  }
@@ -14,9 +14,11 @@ function client(kill,onTakeover=()=>{}){
        else finish(reject,Error('UIA timed out. Check the target before retrying.'));
        close()},op?.op==='tree'?Math.min(1500,op.timeoutMs||1500):12000);
      const finish=(done,v)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);waiter=null;done(v)};
-     waiter={resolve:v=>finish(resolve,v),reject:e=>finish(reject,e)};
+     const requestId=op?++sequence:0;
+     waiter={requestId,resolve:v=>finish(resolve,v),reject:e=>finish(reject,e)};
      signal?.addEventListener('abort',abort,{once:true});
-     if(op)p.stdin.write(JSON.stringify(op)+'\n');
+     if(signal?.aborted)return abort();
+     try{if(op)p.stdin.write(JSON.stringify({...op,requestId})+'\n')}catch(e){finish(reject,e);close()}
    });
  }
  async function call(op,signal,token){
@@ -26,11 +28,14 @@ function client(kill,onTakeover=()=>{}){
      const file=path.join(__dirname,'../os_helper/DuraUIA.exe');
      if(!fs.existsSync(file))throw Object.assign(Error('Helper missing'),{errno:'ENOENT'});
      const p=child=kill.track(spawn(file,[],{windowsHide:true,stdio:['pipe','pipe','ignore']}));
-     const fail=err=>{if(p===child){child=null;waiter?.reject(Object.assign(Error('Helper stopped'),{exitCode:typeof err==='number'?err:undefined,errno:err?.code}))}};
+     const fail=err=>{if(p===child){child=null;reader?.close();reader=null;waiter?.reject(Object.assign(Error('Helper stopped'),{exitCode:typeof err==='number'?err:undefined,errno:err?.code}))}};
      p.on('error',fail);p.once('exit',fail);p.stdin.on('error',fail);
-     readline.createInterface({input:p.stdout}).on('line',line=>{
-       if(child!==p||p.killed||!waiter)return;
-       try{const data=JSON.parse(line);if(data.type==='takeover'){onTakeover();return}if(data.ok)waiter.resolve(data);else waiter.reject(Object.assign(Error(data.error),{reasonCode:Object.hasOwn(require('./diagnostics').advice,data.reasonCode)?data.reasonCode:undefined}))}catch{close()}
+     p.stdout.on('error',fail);
+     reader=readline.createInterface({input:p.stdout});
+     reader.once('close',fail);
+     reader.on('line',line=>{
+       if(child!==p||p.killed)return;
+       try{const data=JSON.parse(line);if(data.type==='takeover'){onTakeover();return}if(!waiter||data.id!==waiter.requestId)return;if(data.ok)waiter.resolve(data);else waiter.reject(Object.assign(Error(data.error),{reasonCode:Object.hasOwn(require('./diagnostics').advice,data.reasonCode)?data.reasonCode:undefined}))}catch{close()}
      });
      await receive(p,signal);
      const samples=[];
@@ -40,7 +45,16 @@ function client(kill,onTakeover=()=>{}){
      }
      offset=handshake(samples.sort((a,b)=>(a.received-a.sent)-(b.received-b.sent))[0]);
    }
-   if(!['targets','list','tree','visible','matches','clock','point'].includes(op.op))require('./osGate').consume(token,op);
+   signal?.throwIfAborted();
+   if(!['targets','list','tree','visible','matches','clock','point'].includes(op.op)){
+     let live;
+     if(op.hwnd&&op.op!=='launchRepair'){
+       const reply=await receive(child,signal,{op:'validate',hwnd:op.hwnd});
+       live={...reply.result.window,contentProcess:reply.result.contentProcess};
+     }
+     signal?.throwIfAborted();
+     require('./osGate').consume(token,op,live);
+   }
    const r=await receive(child,signal,op);return {...r.result,at:offset(r.qpc)};
  }
  return {request(op,signal,token){const result=tail.then(()=>call(op,signal,token));tail=result.catch(()=>{});return result},close,get pid(){return child?.pid}};

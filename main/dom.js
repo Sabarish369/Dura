@@ -7,7 +7,7 @@ function indexViewportControls(){
   const visible=[];
   const extra=location.hostname==='docs.google.com'&&!/\/d\//.test(location.pathname)?',[aria-label][tabindex],[aria-label][data-id]':'';
   for(const el of document.querySelectorAll('button,a[href],input,select,textarea,video,[role="button"],[tabindex="0"],[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only],[role=textbox],[role=option],.docs-homescreen-grid-item,.docs-homescreen-list-item,[data-docid],[data-testid=send-button]'+extra)){
-    if(el.matches(sensitiveSelector))continue;
+    if(privateTarget(el))continue;
     const r=el.getBoundingClientRect();
     if(!r.width||!r.height||r.bottom<0||r.top>innerHeight||r.right<0||r.left>innerWidth||
       el.matches(':disabled')||el.closest('[inert],[aria-hidden="true"]')||
@@ -53,7 +53,7 @@ function highlight(el){
 }
 async function executeTool(name,args={}){
   try{
-    if(hasSensitiveField()||false)throw Error('PRIVACY_PAUSE');
+    if(hasSensitiveField())throw Error('PRIVACY_PAUSE');
     let result='Done';
     if(name==='_adapter'){
       if(!['docUI','watchPaste','pasteStatus','structured','answer','titleInput','canvasActive','draftSelected','findInput','findSend','selectItem','extractContent','focused','selectAll','watchKey','keyReceived','selected','sourceText','pagePoint'].includes(args.action))throw Error('Invalid adapter method');
@@ -65,7 +65,7 @@ async function executeTool(name,args={}){
       let n,size=0;
       while((n=walker.nextNode())&&size<6000){
         const el=n.parentElement,s=n.textContent.trim();
-        if(!s||!el||el.closest('script,style,textarea,[contenteditable],[aria-hidden=true]')||!el.checkVisibility())continue;
+        if(!s||!el||privateTarget(el)||el.closest('script,style,textarea,[contenteditable],[aria-hidden=true]')||!el.checkVisibility())continue;
         const r=el.getBoundingClientRect();
         if(r.bottom>0&&r.top<innerHeight&&r.left<innerWidth&&r.right>0){text.push(s.slice(0,6000-size));size+=s.length}
       }
@@ -81,6 +81,7 @@ async function executeTool(name,args={}){
     }else if(['clickElement','typeText'].includes(name)){
       const saved=duraSnapshot.get(args.id),el=saved?.el;
       if(!el||el.dataset.duraId!==String(args.id))throw Error('STALE_ELEMENT_REINDEX_REQUIRED');
+      if(privateTarget(el))throw Error('PRIVACY_PAUSE');
       const stats=indexViewportControls();
       updateTelemetry(stats);
       if(!el||el.dataset.duraId!==String(args.id)||el!==duraTargets.get(args.id)||saved.label!==stats.items.find(x=>x.id===args.id)?.label)throw Error('STALE_ELEMENT_REINDEX_REQUIRED');
@@ -90,7 +91,7 @@ async function executeTool(name,args={}){
       if(duration){
         await new Promise(resolve=>setTimeout(resolve,duration));
         if(!el.isConnected||el.dataset.duraId!==String(args.id)||duraTargets.get(args.id)!==el)throw Error('STALE_ELEMENT_REINDEX_REQUIRED');
-        if(hasSensitiveField())throw Error('PRIVACY_PAUSE');
+        if(hasSensitiveField()||privateTarget(el))throw Error('PRIVACY_PAUSE');
       }
       if(name==='clickElement'&&adapter.isCard(el))result={doubleClick:adapter.selectItem('',args.id)};
       else if(name==='clickElement')el.click();
@@ -98,7 +99,7 @@ async function executeTool(name,args={}){
       else{
         if(!el.matches('input,textarea,select')||el.readOnly||typeof args.text!=='string')throw Error('Not editable');
         el.focus();
-        if(hasSensitiveField()||el.matches(sensitiveSelector)||!el.isConnected)throw Error('PRIVACY_PAUSE');
+        if(hasSensitiveField()||privateTarget(el)||!el.isConnected)throw Error('PRIVACY_PAUSE');
         const proto=el instanceof HTMLInputElement?HTMLInputElement.prototype:el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLSelectElement.prototype;
         Object.getOwnPropertyDescriptor(proto,'value').set.call(el,args.text);
         for(const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true,composed:true}));

@@ -15,7 +15,7 @@ async function search_howto(browser,goal,topic){
 async function scroll({snapshot,request,origin,direction='down'}){
  const n=snapshot.nodes.filter(n=>n.enabled&&n.patterns.includes('Scroll')).sort((a,b)=>b.rect[2]*b.rect[3]-a.rect[2]*a.rect[3])[0];
  if(!n)return false;
- const ctx={origin,window:{...snapshot.window,hasPassword:false},element:n,authorized:true,lane:'vlm_os'};
+ const ctx={origin,window:snapshot.window,element:n,authorized:true,lane:'vlm_os'};
  const a={action:'Scroll',value:direction,id:n.id};
  const op={op:'act',pattern:'Scroll',hwnd:snapshot.window.hwnd,id:n.id,value:direction};
  return (await request(op,gate.issue(a,ctx,op))).dispatched;
@@ -27,21 +27,21 @@ async function visualAction({cmd,snapshot,origin,signal,request,intent,text}){
    const edits=nodes.filter(n=>n.enabled&&['Edit','Document'].includes(n.controlType)&&n.patterns.includes('Value'));
    if(!intent.value||edits.length!==1||cmd.arg!==intent.value)throw Error('Specify exact text and one empty editor');
    const n=edits[0],a={action:'SetValue',id:n.id,value:intent.value};
-   const ctx={origin,lane:'vlm_os',window:{...window,hasPassword:false},element:n,authorized:true,userValue:intent.value};
+   const ctx={origin,lane:'vlm_os',window:window,element:n,authorized:true,userValue:intent.value};
    const op={op:'act',id:n.id,hwnd:window.hwnd,value:intent.value,pattern:'SetValue'};
    await request(op,gate.issue(a,ctx,op));return (await request({op:'matches',hwnd:window.hwnd,id:n.id,value:intent.value})).matches;
  }
  if(!['press','focus'].includes(cmd.action))throw Error('No actionable navigation hint');
  if(cmd.action==='press'&&!text.toLowerCase().includes(cmd.arg.toLowerCase())&&!['PageDown','PageUp'].includes(cmd.arg))throw Error('Unrequested key');
  const n={id:window.hwnd,name:window.processName,automationId:'',controlType:'Window',enabled:true};
- const ctx={origin,lane:'vlm_os',mode:'drive',goal:signal,window:{...window,hasPassword:false},element:n,authorized:true};
+ const ctx={origin,lane:'vlm_os',mode:'drive',goal:signal,window:window,element:n,authorized:true};
  if(!await gate.requestDrive(signal))throw Error('Stopped');
  const a={action:cmd.action,id:n.id,arg:cmd.arg};
  const op={op:'drive',...a,hwnd:window.hwnd,name:n.name,automationId:'',threshold:4};
  return (await request(op,gate.issue(a,ctx,op))).dispatched;
 }
 async function click({n,window,signal,origin,request}){
- const ctx={origin,window:{...window,hasPassword:false},element:n,authorized:true,lane:'vlm_os',mode:'drive',goal:signal};
+ const ctx={origin,window:window,element:n,authorized:true,lane:'vlm_os',mode:'drive',goal:signal};
  const action={action:'click',id:n.id};
  if(!await gate.requestDrive(signal))throw Error('Stopped');
  const decision=gate.check(action,ctx);if(!decision.ok)throw Error(decision.error);

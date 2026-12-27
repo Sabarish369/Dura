@@ -12,7 +12,7 @@ function safe(raw){
   return u.href;
 }
 const fields=require('./privateFields');
-const privacyScript='(()=>{'+fields.source+';return hasSensitiveField()})()';
+const privacyScript=exposure=>'(()=>{'+fields.source+';return hasSensitiveField(document,'+!!exposure+')})()';
 async function visibleFrame(dbg,frameId){
  const {backendNodeId}=await dbg.sendCommand('DOM.getFrameOwner',{frameId});
  const {object}=await dbg.sendCommand('DOM.resolveNode',{backendNodeId});
@@ -113,7 +113,18 @@ module.exports=class BrowserBridge{
    await wc.loadURL(url);
    return tab;
  }
- async sensitive(){
+ async sensitive(worlds,exposure=false){
+   const original=this.current;
+   try{return await this.inspectPrivacy(worlds,exposure)}
+   catch(error){
+     if(!/page changed during privacy check|privacy check unavailable|execution context was destroyed|cannot find (?:context|frame)|no frame|frame (?:was |is )?detached|frame with given id|context with specified id/i.test(error.message))throw error;
+     worlds?.clear();
+     await sleep(120);
+     if(original!==this.current)throw Error('Page changed during privacy check');
+     return this.inspectPrivacy(worlds,exposure);
+   }
+ }
+ async inspectPrivacy(worlds,exposure=false){
    if(this.googleWindow&&!this.googleWindow.isDestroyed())return true;
    await this.remote?.sync();
    const tab=this.current;
@@ -123,13 +134,18 @@ module.exports=class BrowserBridge{
    const {frameTree}=await dbg.sendCommand('Page.getFrameTree');
    async function inspect(node,top){
      const frameId=node.frame.id;
-     const {executionContextId:contextId}=await dbg.sendCommand('Page.createIsolatedWorld',{frameId,worldName:'dura-privacy'});
+     const identity=frameId+':'+node.frame.loaderId;
+     let contextId=worlds?.get(identity);
+     if(!contextId){
+       const isolated=await dbg.sendCommand('Page.createIsolatedWorld',{frameId,worldName:'dura-privacy'});
+       contextId=isolated.executionContextId;worlds?.set(identity,contextId);
+     }
      const evaluate=async expression=>{
        const {result,exceptionDetails}=await dbg.sendCommand('Runtime.evaluate',{expression,contextId,returnByValue:true});
        if(exceptionDetails)throw Error('Privacy check unavailable');
        return result.value;
      };
-     if(await evaluate(privacyScript))return true;
+     if(await evaluate(privacyScript(exposure)))return true;
 
      for(const child of node.childFrames||[]){
        if(await inspect(child,false)&&await visibleFrame(dbg,child.frame.id))return true;
@@ -195,14 +211,12 @@ module.exports=class BrowserBridge{
    const tab=this.current,v=this.version;
    if(!this.available(tab)||typeof text!=='string'||!text.length||text.length>5000||/[\x00-\x08\x0b-\x1f]/.test(text))throw Error('Invalid typing request');
    const dbg=tab.wc.debugger;
-   let typed=0;
+   let typed=0;const worlds=new Map();
    for(const ch of text){
-     if(this.lock()||await this.sensitive())throw Error('PRIVACY_PAUSE');
+     if(this.lock()||await this.sensitive(worlds))throw Error('PRIVACY_PAUSE');
      if(this.cancelled?.())throw Error('Cancelled');
      if(v!==this.version||this.current!==tab||tab.wc.isLoadingMainFrame())throw Error('STALE_ELEMENT_REINDEX_REQUIRED');
-     const key=ch==='\n'?'Enter':ch==='\t'?'Tab':ch;
-     const code=ch==='!'?'Digit1':/[a-z]/i.test(ch)?'Key'+ch.toUpperCase():/\d/.test(ch)?'Digit'+ch:ch===' '?'Space':key;
-     const p={key,code,windowsVirtualKeyCode:key==='Enter'?13:key==='Tab'?9:ch==='!'?49:ch.toUpperCase().charCodeAt(0),modifiers:/[A-Z!]/.test(ch)?8:0};
+     const p=require('./keyboardEvent')(ch),key=p.key;
      await dbg.sendCommand('Input.dispatchKeyEvent',{...p,type:'keyDown',text:key==='Enter'?'\r':ch});
      await dbg.sendCommand('Input.dispatchKeyEvent',{...p,type:'keyUp'});
      typed++;

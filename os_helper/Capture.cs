@@ -16,13 +16,15 @@ partial class Program {
  [StructLayout(LayoutKind.Sequential)]struct Box{public int left,top,right,bottom;}
  static Box CheckFrame(IntPtr h,Window prior){
    var w=Info(h);
+   if(w.blocked)throw new GuardStop("privacy_window_blocked");
    if(w.blocked||w.title.Length==0||w.title!=prior.title||w.pid!=prior.pid||IsIconic(h)||!IsWindowVisible(h)||DwmGetWindowAttribute(h,9,out var box,16)!=0)throw new InvalidOperationException("Paused: your turn");
    Protect(AutomationElement.FromHandle(h));return box;
  }
  static IDirect3DDevice Device(){
    IntPtr dev=0,ctx=0,dxgi=0,p=0;
    try{
-     Marshal.ThrowExceptionForHR(D3D11CreateDevice(0,1,0,32,0,0,7,out dev,out _,out ctx));
+     if(D3D11CreateDevice(0,1,0,32,0,0,7,out dev,out _,out ctx)<0)
+       Marshal.ThrowExceptionForHR(D3D11CreateDevice(0,5,0,32,0,0,7,out dev,out _,out ctx));
      var id=new Guid("54EC77FA-1377-44E6-8C32-88FD5F44C84C");
      Marshal.ThrowExceptionForHR(Marshal.QueryInterface(dev,ref id,out dxgi));
      Marshal.ThrowExceptionForHR(CreateDirect3D11DeviceFromDXGIDevice(dxgi,out p));
@@ -35,9 +37,10 @@ partial class Program {
    if(b.left!=rect.GetProperty("x").GetInt32()||b.top!=rect.GetProperty("y").GetInt32()||b.right-b.left!=rect.GetProperty("width").GetInt32()||b.bottom-b.top!=rect.GetProperty("height").GetInt32()||x<b.left||x>=b.right||y<b.top||y>=b.bottom||GetAncestor(WindowFromPoint(new Pt{x=x,y=y}),2)!=h)throw new InvalidOperationException("Target moved or covered");
    return Read(AutomationElement.FromPoint(new System.Windows.Point(x,y)));
  }
+ static IDirect3DDevice sharedDevice;
  static object Capture(IntPtr h,Window w,int max,System.Text.Json.JsonElement q){
    if(!GraphicsCaptureSession.IsSupported())throw new InvalidOperationException("Windows Graphics Capture unavailable");
-   using var device=Device();
+   var device=sharedDevice??=Device();
    var id=new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
    var raw=GraphicsCaptureItem.As<IItem>().CreateForWindow(h,ref id);
    GraphicsCaptureItem item;
@@ -46,14 +49,15 @@ partial class Program {
    using var session=pool.CreateCaptureSession(item);
    session.IsCursorCaptureEnabled=false;
    var b=CheckFrame(h,w);
+   var arrived=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+   pool.FrameArrived+=(sender,args)=>arrived.TrySetResult(true);
    session.StartCapture();
-   Direct3D11CaptureFrame f=null;
-   for(int i=0;i<100&&f==null;i++){Thread.Sleep(20);f=pool.TryGetNextFrame();}
-   using var frame=f??throw new InvalidOperationException("Window capture timed out");
+   if(!arrived.Task.Wait(2000))throw new InvalidOperationException("Window capture timed out");
+   using var frame=pool.TryGetNextFrame()??throw new InvalidOperationException("Window capture unavailable");
    session.Dispose();
    var width=b.right-b.left;var height=b.bottom-b.top;
-   if(!CheckFrame(h,w).Equals(b)||width!=f.ContentSize.Width||height!=f.ContentSize.Height)throw new InvalidOperationException("Window bounds changed");
-   using var bitmap=SoftwareBitmap.CreateCopyFromSurfaceAsync(f.Surface).AsTask().GetAwaiter().GetResult();
+   if(width<=0||height<=0||!CheckFrame(h,w).Equals(b)||width!=frame.ContentSize.Width||height!=frame.ContentSize.Height)throw new InvalidOperationException("Window bounds changed");
+   using var bitmap=SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface).AsTask().GetAwaiter().GetResult();
    var label=q.TryGetProperty("label",out var l)?l.GetString():null;
    var point=Scan(bitmap,b,label);
    if(!CheckFrame(h,w).Equals(b))throw new GuardStop("wrong_target_window");

@@ -56,7 +56,7 @@ function documentTools(){
    roots=[...document.querySelectorAll(selector)].filter(el=>!el.parentElement.closest(selector)&&!el.closest('user-query,[data-message-author-role="user"],[hidden],nav,aside')&&el.getClientRects().length);
    const root=roots.at(index);
    if(!root)throw Error('No matching assistant answer. Open the conversation first.');
-   if(index===-1&&Array.from(document.querySelectorAll('button[aria-label*="Stop generating" i],button[aria-label*="Stop response" i],button[data-testid="stop-button"]')).some(n=>n.getClientRects().length))throw Error('Answer still generating');
+   if(root===roots.at(-1)&&Array.from(document.querySelectorAll('button[aria-label*="Stop generating" i],button[aria-label*="Stop response" i],button[data-testid="stop-button"]')).some(n=>n.getClientRects().length))throw Error('Answer still generating');
    if(root.matches('[aria-busy=true]')||root.querySelector('[aria-busy=true]'))throw Error('Answer still generating');
    const region=chat?root.closest('article,[data-testid^="conversation-turn"]')||root:root;
    const buttons=[...region.querySelectorAll(chat?'button[data-testid="copy-turn-action-button"]':'button[aria-label*="Copy" i],button[data-test-id*="copy" i]')].filter(btn=>!btn.closest('pre,code,code-block,table')&&!/code|link|table/i.test(btn.ariaLabel||'')&&btn.getClientRects().length);

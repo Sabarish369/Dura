@@ -4,17 +4,32 @@ function displayed(el){
   const r=el.getBoundingClientRect();
   return r.width>0&&r.height>0&&r.bottom>0&&r.right>0&&r.left<innerWidth&&r.top<innerHeight;
 }
-function hasSensitiveField(root=document){
-  for(const el of root.querySelectorAll(sensitiveSelector)){
-    if(el===root.activeElement||displayed(el))return true;
+function privateTarget(el){
+  if(!el)return false;
+  const label=el.closest('label');
+  if(label?.control?.matches(sensitiveSelector))return true;
+  if(el.closest(sensitiveSelector))return true;
+  const control=el.closest('input,textarea,select,button,[role=button],[role=textbox],[contenteditable]');
+  if(!control)return false;
+  if(control.closest('form[action*="payment" i],form[action*="checkout" i],form[action*="purchase" i]'))return true;
+  if(control.matches('button,[role=button],input[type=submit]')){
+    return /^(?:pay(?: now| with .+| [£€$₹].*)?|confirm (?:payment|purchase|transfer)|place (?:your )?order|submit payment|buy now|send money)$/i.test((control.getAttribute('aria-label')||control.innerText||control.getAttribute('value')||'').trim());
   }
-  for(const form of root.querySelectorAll('form[action*="payment" i],form[action*="checkout" i],form[action*="purchase" i]')){
-    if([...form.querySelectorAll('input,button,select')].some(displayed))return true;
+  return /\b(?:password|passcode|otp|2fa|one[ -]?time code|verification code|card number|cvv|cvc|security code)\b/i.test(['aria-label','placeholder','name','id'].map(k=>control.getAttribute(k)).join(' '));
+}
+function hasSensitiveField(root=document,exposure=false){
+  let active=root.activeElement;
+  if(root===document&&window!==window.top&&!document.hasFocus()&&!exposure)return false;
+  while(active){
+    if(privateTarget(active))return true;
+    active=active.shadowRoot?.activeElement;
   }
-  for(const el of root.querySelectorAll('button,[role=button],input[type=submit]')){
-    if(displayed(el)&&/^(?:pay(?: now| with .+| [£€$₹].*)?|confirm (?:payment|purchase|transfer)|place (?:your )?order|submit payment|buy now|send money)$/i.test((el.getAttribute('aria-label')||el.innerText||el.value||'').trim()))return true;
+  if(!exposure)return false;
+  // A whole-page accessibility tree or screenshot can reveal an unfocused value.
+  for(const el of root.querySelectorAll('input,textarea,select,button,[contenteditable],[role=textbox],[role=button],'+sensitiveSelector)){
+    if(privateTarget(el)&&el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return true;
   }
-  for(const el of root.querySelectorAll('*'))if(el.shadowRoot&&hasSensitiveField(el.shadowRoot))return true;
+  for(const el of root.querySelectorAll('*'))if(el.shadowRoot&&hasSensitiveField(el.shadowRoot,true))return true;
   return false;
 }
 
@@ -23,5 +38,5 @@ function loginForm(){
   return [...document.querySelectorAll(controls)].some(displayed);
 }
 // Use the same predicates in both isolated worlds without exposing field values.
-const source='const sensitiveSelector='+JSON.stringify(sensitiveSelector)+';'+displayed+'\n'+hasSensitiveField;
+const source='const sensitiveSelector='+JSON.stringify(sensitiveSelector)+';'+displayed+'\n'+privateTarget+'\n'+hasSensitiveField;
 module.exports={source,displayed,loginForm};

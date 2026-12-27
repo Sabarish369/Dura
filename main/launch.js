@@ -28,6 +28,8 @@ async function run({cfg,key,action,origin,client,signal,opts,report,spend,discov
    return result;
  }
  function life(id){
+   // A steady presence holds the launch lock but isn't fresh progress.
+   if(signs.has(id)&&['launcher_alive','process_alive','hidden_window'].includes(id))return;
    progress=now();
    if(!signs.has(id)){signs.add(id);log({code:'sign_of_life',signalId:id})}
  }
@@ -66,7 +68,8 @@ async function run({cfg,key,action,origin,client,signal,opts,report,spend,discov
        seen.set(p.pid,p);
      }
    }
-   if(data.launcherAlive)life('launcher_alive');
+   const launcherAlive=launcherPid>0&&!!data.launcherAlive;
+   if(launcherAlive)life('launcher_alive');
    for(const w of windows){
      if(!previousWindows.has(w.hwnd))life('new_window');
      if(w.cloaked||w.visible===false||w.minimized){hidden=true;life('hidden_window')}
@@ -81,11 +84,11 @@ async function run({cfg,key,action,origin,client,signal,opts,report,spend,discov
        crashed=true;log({code:'app_crashed',exitCode:exit?.exitCode,exitCodeSeen:!!exit,werPresent:!!data.wer});
      }
    }
-   const busy=!!(windows.length||processes.length||data.launcherAlive);
+   const busy=!!(windows.length||processes.length||launcherAlive);
    if(busy&&!signs.has('launch_lock')){
      signs.add('launch_lock');log({code:'launch_lock',lockPrevented:true});
    }
-   return {windows,processes,busy,launcherAlive:data.launcherAlive};
+   return {windows,processes,busy,launcherAlive};
  }
  async function inspect(w){
    const r=await bounded(s=>client.request({op:'targets',launchKey:key,hwnd:w.hwnd,pid:w.pid,contentPid:w.contentPid},s));
@@ -174,6 +177,7 @@ async function run({cfg,key,action,origin,client,signal,opts,report,spend,discov
    if(prompted||opts.observeOnly||now()+500>=total)return 'timeout';
    prompted=true;history.prompted=true;
    const alt=!snapshot.busy&&!!nextMethod();
+   if(require('./osPermissions').automatic())return alt?'Try another way':extended?'timeout':'Keep waiting';
    const buttons=['Keep waiting',...(alt?['Try another way']:[]),'Stop'];
    const options={message:facts(),buttons,defaultId:buttons.length-1,cancelId:buttons.length-1,noLink:true};
    try{

@@ -33,7 +33,11 @@ module.exports=class GoalQueue{
  }
  async runFast(commands,origin,fast){
    if(this.pending()||this.inFlight)return {ok:false,error:'Finish or stop the active task first'};
+   await this.tail;
+   if(this.pending()||this.inFlight)return {ok:false,error:'Another command is active'};
    const g=this.start('Desktop command');
+   this.inFlight=true;
+   let release;this.tail=new Promise(resolve=>{release=resolve});
    g.lane='os';g.origin=origin;Object.defineProperty(g,'intentText',{value:commands.map(c=>c.text).join(' then '),enumerable:false});
    const results=[];
    try{
@@ -59,7 +63,7 @@ module.exports=class GoalQueue{
      g.autoContinue=false;this.mark('DONE');
      return {...results.at(-1),results};
    }catch(e){if(this.pending()===g)this.block(g,e.message);return {ok:false,error:e.message,results}}
-   finally{require('./osGate').revoke(g.controller.signal)}
+   finally{this.inFlight=false;release();require('./osGate').revoke(g.controller.signal)}
  }
  start(instruction){
    this.currentGoal?.controller?.abort();
@@ -136,8 +140,14 @@ module.exports=class GoalQueue{
      '\nStep history (do not repeat completed actions): '+JSON.stringify(this.getResumeSummary(g))+JSON.stringify(docs.review(g)||'')+JSON.stringify(require('./workspace').context(this.browser,g)||[])+
      '\nInspect the current page before continuing.'+(g.tasks.length?'\n'+list.prompt(g,true)+JSON.stringify({checklist:list.info(g),findings:g.itemResearch?.findings?.map(f=>({url:f.url,excerpt:f.excerpt?.slice(0,500)}))}):'');
  }
- mark(status){
+ mark(status,privacyReason='browser_interaction'){
    const g=this.currentGoal;if(!g)return;
+   if(status==='PRIVACY_PAUSE'&&g.status!==status){
+     const log=this.browser.runLog;
+     if(log?.current&&!log.current.events.some(e=>e.guardType==='privacy_pause')){
+       log.append('guard_event',{guardType:'privacy_pause',reasonCode:privacyReason,location:'browser'});
+     }
+   }
    if(status==='CANCELLED'){
      g.controller.abort();g.autoContinue=false;
      const committed=g.steps.filter(s=>s.status==='DONE'&&s.evidence).length;
@@ -145,7 +155,7 @@ module.exports=class GoalQueue{
    }
    if(status==='DONE'&&list.next(g))status='RUNNING';
    g.status=status;g.updatedAt=Date.now();
-   if(this.inFlight&&g.steps.length)g.steps.at(-1).status=status;
+   if(g.lane!=='os'&&this.inFlight&&g.steps.length)g.steps.at(-1).status=status;
    this.emit('progress',{status,id:g.id,paused:!!g.paused,tool:g.steps.at(-1)?.name,completed:status==='DONE'&&!g.autoContinue,failed:g.tasks.some(t=>t.status==='failed'),step:g.currentStepIndex+(this.inFlight?1:0)});
    if(g.tasks.length||!g.stepCount)this.progress(['DONE','BLOCKED','CANCELLED','PRIVACY_PAUSE'].includes(status)?null:g);
  }
@@ -181,6 +191,8 @@ module.exports=class GoalQueue{
    }
 
 
+   const permission=require('./osPermissions');
+   if(reason&&!permission.hard(reason)&&(permission.full()||permission.automatic()&&/^send(?: email| mail| message| now)?$/i.test(reason.trim())))return;
    if(!reason||b.testing&&b.fixtureOrigin&&b.current?.wc.getURL().startsWith(b.fixtureOrigin+'/'))return;
    if(b.testing)throw Error('Confirmation required');
    const tab=b.current,version=b.version;
@@ -192,6 +204,7 @@ module.exports=class GoalQueue{
    await this.waitForResume(g);
    this.check(g);
    if(!g.autoContinue||g.status==='DONE')throw Error('Goal stopped');
+   if(name==='researchAndFindPath'&&require('./directSite')(g.instruction))throw Error('Use navigateUrl for this direct navigation request.');
    if(name==='completeGoal'){
      g.stopAttempts=(g.stopAttempts||0)+1;if(g.stopAttempts>4){this.block(g,'Completion blocked repeatedly. Review remaining actions.');throw Error('No progress')}
      const gap=policy.gap(g);
@@ -232,7 +245,7 @@ module.exports=class GoalQueue{
    if(!system)await b.settle();
    this.check(g);
    const v=b.version;
-   b.cancelled=()=>this.currentGoal!==g||g.status==='CANCELLED';this.inFlight=true;
+   b.cancelled=()=>g.controller.signal.aborted||this.currentGoal!==g||g.status==='CANCELLED';this.inFlight=true;
    const step={name,revision:g.revision,status:'EXECUTING'};if(name==='rawType')step.characters=args.text?.length;
    g.steps.push(step);this.mark('EXECUTING');
    try{

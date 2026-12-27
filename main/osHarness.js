@@ -2,6 +2,9 @@ const gate=require('./osGate'),planner=require('./osPlanner'),{trusted}=require(
 const {now}=require('./osTelemetry');
 
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const permission=require('./osPermissions');
+const pollDelay=start=>Date.now()-start<300?40:Math.min(160,60+Math.floor((Date.now()-start-300)/5));
+const universal=require('./universalLoop'),{shellOnly}=universal;
 const cursor='Control not available in this mode';
 function intent(text){
  const named=text.match(/^click .+ in (chrome|spotify|whatsapp|vs code|visual studio code)[.!?]?$/i);
@@ -64,12 +67,24 @@ function localPlan(i,text,nodes,history){
    }
  }
 }
+function changedControl(before,after,target){
+ const old=target&&before.find(n=>n.id===target.id);
+ const next=old&&after.find(n=>n.id===old.id&&n.controlType===old.controlType);
+ if(next&&(next.state!==old.state||next.enabled!==old.enabled||next.focused&&!old.focused))return true;
+ return after.some(n=>['Window','Menu','Dialog'].includes(n.controlType)&&!before.some(x=>x.id===n.id));
+}
+function movedView(before,after){
+ return after.some(n=>{
+   const old=before.find(x=>x.id===n.id);
+   return old&&(n.focused&&!old.focused||n.rect?.length===4&&old.rect?.length===4&&Math.abs(n.rect[1]-old.rect[1])>3);
+ });
+}
 function create({memory,root,language,browser,client,guide,kill,enabled,telemetry,settings,emit,desktopActions,openSettings,plan=planner.plan}){
  async function dispatch(cmd,origin,signal=new AbortController().signal){
    const mode=cmd.mode||'drive',text=cmd.text,i=intent(text),history=[];
    const status=v=>emit('osStatus','OS (Beta) · '+v);
    const check=()=>{signal.throwIfAborted();if(!enabled())throw Error('Enable desktop control in Settings or finish the private step')};
-   let lookedUp=false,scrolled=false,visual=false,captured=false,bound,span,failures=0,last='',ready=false;
+   let scrolled=false,visual=false,visualSteps=0,bound,span,failures=0,last='',ready=false;
    const request=async (op,token)=>{check();const t=now(),res=await client.request(op,signal,token);check();if(!ready)span?.transport(Math.max(0,now()-Math.max(t,res.at||now())));return res};
    const senses=require('./windowSenses').create(signal,origin,request);
    const unreadable=()=>require('./windowSenses').stop();
@@ -79,8 +94,9 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      bound=await require('./targetResolver').selected(client,bound,signal);
      if(bound.blocked||bound.elevated)throw Object.assign(Error('Paused: your turn'),{reasonCode:bound.elevated?'elevated_window':'privacy_window_blocked'});
      const snapshot=await senses.read(bound);
+     snapshot.window.contentProcess=bound.contentProcess;
      if(snapshot.timings)span?.timings?.(snapshot.timings);
-     if(snapshot.classification==='unknown')await senses.scan(snapshot,labelHint||i.target);
+     if(snapshot.classification==='unknown'&&!shellOnly(snapshot.nodes))await senses.scan(snapshot,labelHint||i.target);
      return snapshot;
    }
    function result(detail){return {ok:true,action:'UIA',detail,mode}}
@@ -107,7 +123,7 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
          ctx.snap=()=>desktopActions.snap(client,origin,signal);
          ctx.cleanup=plan=>require('./skills/cleanup')(plan,{...ctx,signal,origin,check,root:app.getPath('userData')});
          const result=await skill.run(step,ctx);
-         if(ctx.dry&&result.counts&&Object.keys(result.counts).length){
+         if(!permission.automatic()&&ctx.dry&&result.counts&&Object.keys(result.counts).length){
            check();
            await require('electron').dialog.showMessageBox({message:'OS (Beta) · '+result.detail,detail:Object.entries(result.counts).map(([month,count])=>month+' · '+count).join('\n'),buttons:['OK']});
          }
@@ -120,8 +136,9 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      const apps=require('../config/apps.json');
      const named=require('./appNames').match(text.replace(/["“][^"”]*["”]/g,' '),Object.keys(apps));
      const explicitApp=text.match(/\b(?:in|inside|using|within|on) (?:the )?([\w -]+?)(?: desktop app| app)?[.!?]*$/i)?.[1]?.trim().toLowerCase();
-     const target=directApp||(explicitApp&&Object.hasOwn(apps,explicitApp)?explicitApp:null)||cmd.targetApp||named||(i.app!=='system'?i.app:null);
-     if(!target||!Object.hasOwn(apps,target)){
+     const target=cmd.activeWindow?null:cmd.universal&&cmd.targetApp?cmd.targetApp:directApp||(explicitApp&&Object.hasOwn(apps,explicitApp)?explicitApp:null)||cmd.targetApp||named||(i.app!=='system'?i.app:null);
+     const contextual=cmd.activeWindow||target&&!Object.hasOwn(apps,target);
+     if(!target&&!contextual){
        const code=target?'app_not_found':'window_not_matched';
        const error=(target?"I couldn't find the requested app.":'Name the app or Windows setting to control.')+' [resolve_app · '+code+']';
        return {ok:false,stage:'resolve_app',code,reasonCode:code,error,handedBack:true};
@@ -132,9 +149,19 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      if(target==='windows settings')i.app='settings';
 
      const resolver=require('./targetResolver');
-     const start=directApp?cmd:require('./router').routeWithApproval('open '+target,{origin})[0];
-     if(!start.desktopApp&&!start.native)return {ok:false,stage:'resolve_app',code:'app_not_found',reasonCode:'app_not_found',error:"I couldn't find "+apps[target].label+". [resolve_app · app_not_found]",handedBack:true};
+     const start=contextual?null:directApp?cmd:require('./router').routeWithApproval('open '+target,{origin})[0];
+     if(start&&!start.desktopApp&&!start.native)return {ok:false,stage:'resolve_app',code:'app_not_found',reasonCode:'app_not_found',error:"I couldn't find "+apps[target].label+". [resolve_app · app_not_found]",handedBack:true};
      async function bindTarget(){
+       if(contextual){
+         bound=await universal.resolve(request,signal,target,mode==='drive'&&(cmd.openInstalled||/^(?:open|start|launch) /i.test(text)));
+         bound=await resolver.selected(client,bound,signal);
+         if(bound.blocked||bound.elevated)throw Object.assign(Error('Paused: your turn'),{reasonCode:bound.elevated?'elevated_window':'privacy_window_blocked'});
+         if(cmd.openInstalled&&!bound.active){
+           const snapshot=await observe();
+           await require('./navigation').visualAction({cmd:{action:'focus'},snapshot,origin,signal,request,intent:i,text});
+         }
+         return result('Window selected');
+       }
        const opened=await resolver.resolve(start,origin,signal,client,{
          enabled,status,observeOnly:i.preview,continueTask:!directApp,bind:w=>{bound=w}
        });
@@ -142,8 +169,23 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
        return opened;
      }
      const opened=await bindTarget();
-     if(!opened.ok||directApp)return opened;
+     if(!opened.ok||directApp||cmd.openInstalled)return opened;
      check();
+     // One local search batch, bound to a single labelled, empty UIA search field.
+     const query=text.match(/^(?:open|launch|start) (?:whatsapp|discord|spotify) (?:and then|then|and) (?:search|find) (?:for )?["“]?([^"”\r\n]{1,256}?)["”]?[.!?]?$/i)||text.match(/^search (?:for )?["“]?([^"”\r\n]{1,256}?)["”]? (?:in|inside|on) (?:the )?(?:whatsapp|discord|spotify)(?: desktop app| app)?[.!?]?$/i);
+     if(query&&mode==='drive'&&['whatsapp','discord','spotify'].includes(target)){
+       const {window,nodes}=await observe();
+       const fields=nodes.filter(n=>n.enabled&&n.controlType==='Edit'&&/^Search(?: or start new chat)?$/i.test(n.name)&&n.patterns.includes('Value'));
+       if(fields.length===1){
+         const element=fields[0],value=query[1].trim();
+         const action={action:'SetValue',id:element.id,value};
+         const ctx={origin,lane:'vlm_os',window,element,userValue:value,authorized:true};
+         const op={op:'act',hwnd:window.hwnd,id:element.id,pattern:'SetValue',value,searchField:true};
+         const sent=await request(op,gate.issue(action,ctx,op));
+         if(!sent.verified)throw Error('Search input unverified');
+         return result('Search field filled');
+       }
+     }
      if(i.expr&&!i.preview){
        const {nodes}=await observe();
        const display=nodes.find(n=>n.automationId==='CalculatorResults')?.name||'';
@@ -154,9 +196,9 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
        const nav=gate.check({action:'settingsPage',page:i.page},{origin,lane:'vlm_os',navigation:true});
        if(!nav.ok)throw Error(nav.error);
        const t=telemetry?.begin('openWindowsSetting',signal,mode);
-       try{check();t?.dispatch();await openSettings('ms-settings:'+i.page);await wait(750);check();t?.finish('ok')}catch(e){t?.finish('error');throw e}
+       try{check();t?.dispatch();await openSettings('ms-settings:'+i.page);await wait(120);check();t?.finish('ok')}catch(e){t?.finish('error');throw e}
      }
-     while(true){
+     steps: while(true){
        check();ready=false;
        span=telemetry?.begin('inspect',signal,mode);
        status('Inspecting controls');
@@ -169,26 +211,16 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
            if(snapshot?.nodes.some(n=>i.range?rangeTarget(i,n):matches(i,n)&&n.patterns.includes('Toggle')&&n.enabled))break;
            if(snapshot&&!i.preview&&mode==='drive'&&!scrolled){
              scrolled=true;
-             if(await require('./navigation').scroll({snapshot,request,origin})){await wait(250);continue}
+             if(await require('./navigation').scroll({snapshot,request,origin})){await wait(80);continue}
            }
            if(Date.now()>=until){
-             if(snapshot&&!i.preview&&mode==='drive'&&!lookedUp){
-               lookedUp=true;status('Looking up Settings navigation');
-               const topic=i.range?(i.page==='sound'?'volume':'brightness'):i.target.toLowerCase();
-               const hint=await require('./navigation').search_howto(browser,browser?.activeGoal,topic);
-               check();
-               const page=hint.pages[0];
-               if(page&&openSettings&&gate.check({action:'settingsPage',page},{origin,lane:'vlm_os',navigation:true}).ok){
-                 await openSettings('ms-settings:'+page);await wait(750);const rebound=await bindTarget();if(!rebound.ok)return rebound;continue;
-               }
-             }
              if(snapshot&&mode==='drive'&&!i.range&&!i.preview){visual=true;break}
              if(i.range)throw Error('No matching output slider. Show the requested Settings page.');
              if(snapshot?.nodes.some(n=>matches(i,n)&&!n.enabled))throw Error(i.target+' is disabled by Windows');
              if(snapshot?.nodes.some(n=>matches(i,n)))throw Error(cursor);
              throw Error(hint);
            }
-           await wait(250);
+           await wait(80);
          }while(true);
        }else snapshot=await observe();
        const {window,nodes}=snapshot;
@@ -202,13 +234,13 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
          const matches=nodes.filter(n=>n.enabled&&norm(n.name)===norm(direct[1])&&n.rect?.length===4);
          if(matches.length!==1){
            if(!matches.length&&!snapshot.scan?.point&&!scrolled&&mode==='drive'){
-             scrolled=true;if(await require('./navigation').scroll({snapshot,request,origin})){await wait(220);continue}
+             scrolled=true;if(await require('./navigation').scroll({snapshot,request,origin})){await wait(60);continue}
            }
            if(matches.length||mode!=='drive')throw Error('Show one matching control');
            visual=true;
          }
          if(!visual){
-         const el=matches[0],ctx={origin,window:{...window,hasPassword:false},element:el,authorized:true,lane:'vlm_os',mode:'drive',goal:signal};
+         const el=matches[0],ctx={origin,window:window,element:el,authorized:true,lane:'vlm_os',mode:'drive',goal:signal};
          const action={action:'click',id:el.id};
          if(i.preview){
            const verdict=gate.check(action,ctx);if(!verdict.ok&&verdict.error!==cursor)throw Error(verdict.error);
@@ -221,10 +253,10 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
 
            span?.type('click');
            const sent=await require('./navigation').click({n:el,window,origin,signal,request});span?.dispatch(sent.at);
-           const until=Date.now()+require('../config/os_harness.json').app_response_timeout_ms;
+           const clickStart=Date.now(),until=clickStart+require('../config/os_harness.json').app_response_timeout_ms;
            while(Date.now()<until){
-             await wait(100);const after=await observe();
-             if(JSON.stringify(nodes)!==JSON.stringify(after.nodes)){
+             await wait(pollDelay(clickStart));const after=await observe();
+             if(changedControl(nodes,after.nodes,el)){
                span?.response();status('Visible change');span?.finish('ok');return result('Visible change');
              }
            }
@@ -235,45 +267,96 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
        const started=performance.now();
        let a=localPlan(i,text,nodes,history);
        require('./diagnostics').record({planner:'local',model:'local:uia',kind:a?'tool_call':'no_match',latencyMs:Math.round(performance.now()-started)});
-       const actionable=nodes.filter(n=>n.enabled&&n.patterns.length);
-       if(visual||(!a||a.action==='unsupported')&&(!actionable.length||actionable.filter(n=>n.name).length*2<actionable.length)){
-         if(i.value||i.folder||captured)unreadable();
-         captured=true;
-         const label=labelHint||i.target;
-         const scan=await senses.scan(snapshot,label);
-         const local=!!(scan.point&&label);
-         if(!local)senses.cloud(snapshot,settings());
-         const vision=require('./osVision');
-         const frame=local?{rect:scan.rect,thumb:Buffer.alloc(0)}:await vision.observe({window,origin,request});span?.observed();
+       if(!a&&!i.value&&!i.folder&&!i.expr&&!i.target&&(cmd.universal||contextual||shellOnly(nodes)))visual=true;
+       if(!visual&&(!a||a.action==='unsupported')&&!i.value&&!i.folder&&!i.expr){
+         if(i.target)throw Error('Specify on, off or toggle for '+i.target);
+         if(i.app==='notepad'||i.app==='explorer')throw Error('Specify the exact text or folder in your request');
          const ctrl=new AbortController(),release=kill.stream(ctrl);
          try{
+           if(plan!==planner.plan||planner.configured(settings()).length){
+           status('Planning');
+           span?.egress();a=await plan({settings:settings(),request:text,nodes,history,signal:AbortSignal.any([signal,ctrl.signal])});
+           }
+         }catch(e){
+           check();if(e.message!=='No valid desktop action returned'&&!['target_not_readable','no_match'].includes(e.reasonCode))throw e;
+           a=null;
+         }finally{ctrl.abort();release()}
+       }
+
+       const candidate=nodes.find(n=>n.id===a?.id);
+       if(!visual&&a&&a.action!=='done'&&candidate?.enabled){
+         const probe=gate.check({...a,value:i.value},{origin,lane:'vlm_os',window,element:candidate,userValue:i.value,authorized:allowed(i,text,candidate,a)});
+         if(probe.decision==='fixable')visual=true;
+         else if(probe.ok&&!candidate.patterns.includes(a.action==='SetValue'?'Value':a.action)&&a.action!=='Invoke')visual=true;
+       }
+       if(visual||!a||['unsupported','no_match','target_not_readable'].includes(a.action)||a.action==='done'&&!a.satisfied&&!history.length||a.action!=='done'&&!candidate?.enabled){
+         if(i.value||i.folder||i.range)unreadable();
+         if(++visualSteps>20)throw Error('Desktop task paused after 20 visual steps.');
+         status('Reading visible controls');
+         const label=labelHint||i.target;
+         let scan;
+         try{scan=await senses.scan(snapshot,label)}
+         catch(e){
+           if(e.reasonCode!=='target_not_readable'||!shellOnly(nodes)||visualSteps>3)throw e;
+           status('Waiting for visible content');span?.finish('ok');
+           await require('node:timers/promises').setTimeout(600,null,{signal});visual=true;continue steps;
+         }
+         const local=!!(scan.point&&label);
+         if(!local)await senses.cloud(snapshot,settings());
+         const vision=require('./osVision');
+         const frame=await vision.observe({window,origin,request});
+         async function frameChanged(after){
+           const next=await vision.observe({window:after.window,origin,request,previous:frame.thumb});
+           try{return next.changed&&['x','y','width','height'].every(k=>next.rect[k]===frame.rect[k])}
+           finally{next.thumb.fill(0);next.image=null}
+         }span?.observed();
+         const ctrl=new AbortController(),release=kill.stream(ctrl);
+         try{
+           if(local&&['x','y','width','height'].some(k=>scan.rect[k]!==frame.rect[k]))throw Error('Target moved during OCR');
            if(!local)span?.egress();
-           const stream=local?['click 0 0']:vision.generate({key:settings().geminiApiKey,image:frame.image,request:text,signal:AbortSignal.any([signal,ctrl.signal])});
+           const stream=local?['click 0 0']:vision.generate({key:settings().geminiApiKey,image:frame.image,request:await universal.context(request,window,history,text),signal:AbortSignal.any([signal,ctrl.signal])});
            for await(const line of stream){
              const cmd=vision.parse(line);if(!cmd)continue;span?.planned();span?.type(cmd.action);
              if(cmd.action!=='click'){
                ctrl.abort();frame.image=null;
+               if(cmd.action==='ask_user')throw Error('The next target is unclear. Point out the control to continue.');
+               if(cmd.action==='wait'){
+                 status('Waiting for the app');
+                 await require('node:timers/promises').setTimeout(cmd.ms,null,{signal});
+                 history.push({action:'wait'});visual=true;span?.finish('ok');continue steps;
+               }
+               if(cmd.action==='done'&&history.some(h=>h.action!=='wait')){span?.finish('ok');return result('Visible change · completion reported by vision')}
                if(mode!=='drive'||i.preview||cmd.action==='fail'||cmd.action==='done')throw Error('No verified action available');
-               const dispatched=await require('./navigation').visualAction({cmd,snapshot,origin,signal,request,intent:i,text});
+               if(permission.hard(text))throw Error('Paused: your turn');
+               if(cmd.action==='type'&&history.some(h=>h.action==='type'&&h.inputOffset===text.indexOf(cmd.arg)))throw Error('Repeated typing prevented');
+               const dispatched=['type','press','scroll'].includes(cmd.action)?
+                 await universal.input({cmd,snapshot,origin,signal,request,text}):
+                 await require('./navigation').visualAction({cmd,snapshot,origin,signal,request,intent:i,text});
                if(!dispatched)throw Error('Unverified navigation step');
-               await wait(120);
+               if(cmd.action==='press'&&['Alt+Tab','Win'].includes(cmd.arg)){
+                 await wait(250);bound=await universal.resolve(request,signal);
+                 await observe();span?.finish('ok');history.push({action:'switch'});visual=true;continue steps;
+               }
+               const reacted=await universal.settle({window,origin,request,signal,frame});
                const after=await observe();
                if(cmd.action==='focus'&&!after.window.active)throw Error('Window focus unverified');
-               if(['scroll','press'].includes(cmd.action)&&JSON.stringify(nodes)===JSON.stringify(after.nodes))throw Error('No verified change');
+               if(!reacted&&!movedView(nodes,after.nodes)&&cmd.action!=='focus'&&cmd.action!=='type')status('Rechecking the app');
                span?.response();span?.finish('ok');
-               if(['scroll','press'].includes(cmd.action)){
-                 visual=false;scrolled=true;history.push({action:cmd.action});
-                 if(history.length>3)throw Error('Navigation limit reached');continue;
+               if(['scroll','press','focus','type'].includes(cmd.action)){
+                 visual=true;scrolled=true;history.push({action:cmd.action,inputOffset:cmd.action==='type'?text.indexOf(cmd.arg):undefined});
+                 continue steps;
                }
                return result('Verified '+cmd.action);
              }
              ctrl.abort();frame.image=null;
-             const point=local?scan.point:vision.normalizedToPhysical(cmd.x,cmd.y,frame.rect);
+             const point=local?scan.point:vision.normalizedToPhysical(cmd.x,cmd.y,frame.rect,frame.dpi??frame.rect.dpi??(frame.rect.space==='dip'?require('electron').screen.getDisplayMatching(frame.rect).scaleFactor:1));
              const el=await request({op:'point',hwnd:window.hwnd,rect:frame.rect,...point});
-             const fallback=local&&!el.name&&['Custom','Pane','Window'].includes(el.controlType);
-             const resolution={elementResolution:fallback?'none_nonsensitive':'resolved',ocrClean:scan.clean,verifiedLabel:local?label:undefined};
+             const fallback=!el.name&&['Custom','Pane','Window'].includes(el.controlType);
+             const resolution={elementResolution:fallback?'none_nonsensitive':'resolved',ocrClean:scan.clean,verifiedLabel:local?label:undefined,visualPoint:!local&&frame.changed===true};
              if(!fallback&&(direct&&norm(el.name)!==norm(direct[1])||i.target&&!matches(i,el)))unreadable();
-             const decision=gate.check({...cmd,id:el.id},{...resolution,origin,window:{...window,hasPassword:false},element:el,authorized:true,lane:'vlm_os',mode});
+             if(permission.needsReview(text)||/\b(pay|transfer|approve|submit|format)\b/i.test(text))throw Object.assign(Error('Paused: your turn'),{reasonCode:'action_confirmation'});
+             if(history.some(h=>h.action==='click'&&h.x===point.x&&h.y===point.y))throw Error('Repeated visual click prevented');
+             const decision=gate.check({...cmd,id:el.id},{...resolution,origin,window:window,element:el,authorized:true,lane:'vlm_os',mode});
              if(decision.decision==='confirm'&&decision.error===cursor&&i.preview){
                await guide.show({shape:'point',rect:[point.x-1,point.y-1,2,2],label:'OS (Beta)'},signal);
                span?.finish('ok');return result('Preview');
@@ -285,37 +368,31 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
              if(!await gate.requestDrive(signal))throw Error('Cursor control declined');
              check();
              const cfg=require('../config/os_harness.json');
-             const context={...resolution,origin,window:{...window,hasPassword:false},element:el,authorized:true,lane:'vlm_os',mode:'drive',goal:signal};
-             const op={op:'drive',action:'click',elementResolution:resolution.elementResolution,id:el.id,name:el.name,automationId:el.automationId,hwnd:window.hwnd,rect:frame.rect,...point,threshold:cfg.takeover_mouse_threshold_px};
+             const context={...resolution,origin,window:window,element:el,authorized:true,lane:'vlm_os',mode:'drive',goal:signal};
+             const op={op:'drive',action:'click',doubleClick:!!cmd.doubleClick,elementResolution:resolution.elementResolution,id:el.id,name:el.name,automationId:el.automationId,hwnd:window.hwnd,rect:frame.rect,...point,threshold:cfg.takeover_mouse_threshold_px};
              ctrl.abort();span?.dispatch();
              const sent=await request(op,gate.issue({...cmd,id:el.id},context,op));
              span?.dispatch(sent.at);if(!sent.dispatched)throw Error('Windows refused click');
-             const end=Date.now()+require('../config/os_harness.json').app_response_timeout_ms;
+             const settledChange=await universal.settle({window,origin,request,signal,frame});
+             const visualStart=Date.now(),end=visualStart+require('../config/os_harness.json').app_response_timeout_ms;
              let after;
-             do{await wait(100);after=await observe();if(JSON.stringify(nodes)!==JSON.stringify(after.nodes))break}while(Date.now()<end);
-             if(JSON.stringify(nodes)===JSON.stringify(after.nodes)){
-               if(local){
-                 if((await senses.scan(after,label)).point)unreadable();
-               }else{
-               const next=await vision.observe({window:after.window,origin,request,previous:frame.thumb});
-               next.image=null;next.thumb.fill(0);
-               if(!next.changed)unreadable();
+             let verified=false,nextFrameCheck=visualStart+100;
+             do{
+               await wait(pollDelay(visualStart));after=await observe();
+               verified=settledChange||changedControl(nodes,after.nodes,el);
+               if(!verified&&(Date.now()>=nextFrameCheck||Date.now()+100>=end)){
+                 verified=await frameChanged(after);nextFrameCheck=Date.now()+250;
                }
-             }
-             span?.response();status('Visible change');span?.finish('ok');return result('Visible change');
+             }while(!verified&&Date.now()<end);
+             if(!verified)throw Error('Click unverified. Check the target.');
+             span?.response();status('Visible change');span?.finish('ok');
+             if(local||direct||i.target)return result('Visible change');
+             history.push({action:'click',x:point.x,y:point.y});
+             visual=true;
+             continue steps;
            }
            unreadable();
          }finally{frame.image=null;frame.thumb.fill(0);ctrl.abort();release()}
-       }
-       if(!a){
-         if(i.target)throw Error('Specify on, off or toggle for '+i.target);
-         if(i.app==='notepad'||i.app==='explorer')throw Error('Specify the exact text or folder in your request');
-         const ctrl=new AbortController(),release=kill.stream(ctrl);
-         try{
-           if(plan===planner.plan&&!planner.configured(settings()).length)throw Error('Desktop planner unavailable. Configure a Gemini key.');
-           status('Planning');
-           span?.egress();a=await plan({settings:settings(),request:text,nodes,history,signal:AbortSignal.any([signal,ctrl.signal])});
-         }finally{ctrl.abort();release()}
        }
        check();span?.planned();span?.type(a.action);
        if(a.action==='done'){
@@ -325,7 +402,7 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
        if(a.action==='unsupported')throw Error(cursor);
        const n=nodes.find(n=>n.id===a.id);if(!n)throw Error('No matching UIA control');
        const action={...a,value:i.value};
-       const context={origin,lane:'vlm_os',window:{...window,hasPassword:false},element:n,userValue:i.value,authorized:allowed(i,text,n,a)};const verdict=gate.check(action,context);
+       const context={origin,lane:'vlm_os',window:window,element:n,userValue:i.value,authorized:allowed(i,text,n,a)};const verdict=gate.check(action,context);
        const label=i.target||a.action;
        const state=a.action==='Toggle'&&['On','Off'].includes(n.state)?' · '+n.state+' → '+(a.expect||(n.state==='On'?'Off':'On')):'';
        if(i.preview&&verdict.ok){
@@ -360,7 +437,7 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
        const key=JSON.stringify([a.action,n.id,a.expand]);
        if(history.slice(-2).every(x=>x.key===key)&&history.length>=2)throw Error('Repeated control. Check the last action.');
        status(a.action);check();span?.dispatch();
-       const operation={op:'act',hwnd:bound.hwnd,id:n.id,pattern:a.action,value:i.value,expand:a.expand};const drive=mode==='drive'&&['Toggle','Select','Invoke','ExpandCollapse'].includes(a.action)&&!i.folder;
+       const operation={op:'act',hwnd:bound.hwnd,id:n.id,pattern:a.action,value:i.value,expand:a.expand};const drive=mode==='drive'&&a.action==='Invoke'&&!n.patterns.includes('Invoke')&&!i.folder;
        const sent=drive?await require('./navigation').click({n,window,signal,origin,request}):await request(operation,gate.issue(action,context,operation));
        span?.dispatch(sent.at);if(!sent.dispatched)throw Error('Windows did not acknowledge the action');
        if(a.action==='set_range'){
@@ -369,9 +446,9 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
          return {...result((i.page==='sound'?'Volume':'Brightness')+' · '+sent.value),value:sent.value,verified:true};
        }
        let changed=false,done=false;
-       const deadline=Date.now()+require('../config/os_harness.json').app_response_timeout_ms;
+       const verifyStart=Date.now(),deadline=verifyStart+require('../config/os_harness.json').app_response_timeout_ms;
        for(let tries=0;!changed&&Date.now()<deadline;tries++){
-         await wait(Math.min(120+tries*75,deadline-Date.now()));check();
+         await wait(Math.min(pollDelay(verifyStart),deadline-Date.now()));check();
          const after=await observe(),next=after.nodes.find(x=>x.id===n.id);
          if(a.action==='SetValue'){
            changed=next&&(await request({op:'matches',hwnd:bound.hwnd,id:n.id,value:i.value})).matches;done=true;
@@ -451,7 +528,7 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      return {ready:!!n?.enabled,satisfied:n?.state===p.state};
    },async s=>{
      const p=s.postcondition;
-     const answer=await require('electron').dialog.showMessageBox({message:'OS (Beta) · '+p.target+' '+p.state,buttons:['Cancel','Resume'],defaultId:0,cancelId:0});
+     const answer=permission.automatic()?{response:1}:await require('electron').dialog.showMessageBox({message:'OS (Beta) · '+p.target+' '+p.state,buttons:['Cancel','Resume'],defaultId:0,cancelId:0});
      if(answer.response!==1)throw Error('Paused: your turn');
      await dispatch({text:'turn '+p.state+' '+p.target,lane:'vlm_os',origin},origin,signal);
    });

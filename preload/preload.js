@@ -8,6 +8,6 @@ contextBridge.exposeInMainWorld('dura',{win});
 contextBridge.exposeInMainWorld('desktop',{win,...win,
  call:(name,data)=>ipcRenderer.invoke('dura',name,data),
  audio:(pcm,active)=>ipcRenderer.send('pcm',pcm,active),
- on:fn=>ipcRenderer.on('update',(_,name,data)=>fn(name,data)),
+ on:fn=>{const listener=(_,name,data)=>fn(name,data);ipcRenderer.on('update',listener);return ()=>ipcRenderer.removeListener('update',listener)},
  bounds:rect=>ipcRenderer.send('bounds',rect)
 });

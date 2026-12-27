@@ -17,7 +17,7 @@ function create(kill){
  async function inspect(signal){
    const raw=await call('--inspect','',signal);
    let window;try{window=JSON.parse(raw)}catch{throw Error('Windows guard unavailable')}
-   if(window.elevated!==false&&!window.elevated)throw Error('Paused: your turn');
+   if(window?.elevated!==false)throw Error(window?.elevated?gate.admin:'Paused: your turn');
    return {window,raw};
  }
  async function confirm(cmd,info,signal,bridge,enabled){
@@ -36,7 +36,7 @@ function create(kill){
      stat=await fs.stat(target);if(!stat.isFile())throw Error('Choose a regular local executable');
    }
    if(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(target))throw Error('Cannot display target safely');
-   if(await call('--confirm',close?target:'Launch '+target,signal)!=='CONFIRMED')throw Error('Confirmation cancelled or expired');
+   if(!(close&&require('./osPermissions').full())&&await call('--confirm',close?target:'Launch '+target,signal)!=='CONFIRMED')throw Error('Confirmation cancelled or expired');
    signal.throwIfAborted();
    if(!enabled())throw Error('Paused: your turn');
    if(close){

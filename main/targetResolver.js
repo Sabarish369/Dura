@@ -47,7 +47,7 @@ async function discover(cfg,signal){
  const exe=path.join(system,'System32/WindowsPowerShell/v1.0/powershell.exe');
  const names=cfg.names.map(norm);
  let stdout;
- try{({stdout}=await require('node:util').promisify(execFile)(exe,['-NoProfile','-NonInteractive','-Command',
+ try{({stdout}=await require('./killSwitch').run(exe,['-NoProfile','-NonInteractive','-Command',
    '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps -ErrorAction Stop | Select-Object Name,AppID | ConvertTo-Json -Compress'],{windowsHide:true,timeout:8000,signal}));}catch(e){signal.throwIfAborted();if(methods.length)return methods;throw e}
  const rows=[JSON.parse(stdout||'[]')].flat().filter(r=>names.includes(norm(r.Name))&&/^[\w.!-]+$/.test(r.AppID)&&(!cfg.family||norm(r.AppID).split('!')[0]===norm(cfg.family)));
  if(rows.length===1)methods.push({method:'aumid',file:path.join(system,'explorer.exe'),args:['shell:AppsFolder\\'+rows[0].AppID]});
@@ -61,7 +61,7 @@ async function discover(cfg,signal){
  const links=files.filter(f=>/\.lnk$/i.test(f)&&names.includes(norm(path.basename(f,'.lnk'))));
  if(links.length===1&&!cfg.family){
    const link=path.join(root,links[0]);
-   const {stdout:target}=await require('node:util').promisify(execFile)(exe,['-NoProfile','-NonInteractive','-Command',
+   const {stdout:target}=await require('./killSwitch').run(exe,['-NoProfile','-NonInteractive','-Command',
      '(New-Object -ComObject WScript.Shell).CreateShortcut($env:DURA_LINK).TargetPath'],{env:{...process.env,DURA_LINK:link},windowsHide:true,timeout:4000,signal}).catch(e=>{signal.throwIfAborted();if(!methods.length)throw e;return {stdout:''}});
    const file=target.trim();
    if(/^[A-Z]:\\.+\.exe$/i.test(file)&&cfg.processes.some(p=>norm(p)===norm(path.basename(file)))&&fs.existsSync(file))
@@ -110,7 +110,7 @@ async function resolve(cmd,origin,signal,client,opts={}){
      try{
        const watch=new AbortController();
        const timer=setTimeout(()=>watch.abort(),Math.max(1,20000-(Date.now()-start)));
-       try{await client.request({op:'clock'},AbortSignal.any([watch.signal,signal]));break}
+       try{await client.request({op:'clock'},AbortSignal.any([watch.signal,signal].filter(Boolean)));break}
        finally{clearTimeout(timer)}
      }
      catch(e){
@@ -136,9 +136,14 @@ async function resolve(cmd,origin,signal,client,opts={}){
    return fail(stage,classify(stage,e,stage==='helper_start'?'helper_start_failed':'launch_denied').code,e);
  }
 }
+function beginSensing(signal){
+ if(!budgets.has(signal))budgets.set(signal,{left:16,attempts:0});
+}
+const observations=new WeakMap();
 function spendSense(signal){
  const b=budgets.get(signal);
- if(!b||b.left<=0)return false;
- b.left--;return true;
+ const count=observations.get(signal)||0;
+ if(!b||count>=64)return false;
+ observations.set(signal,count+1);return true;
 }
-module.exports={spendSense,selected,resolve,match,classify,discover};
+module.exports={launch,beginSensing,spendSense,selected,resolve,match,classify,discover};

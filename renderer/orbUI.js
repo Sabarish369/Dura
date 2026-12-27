@@ -1,5 +1,5 @@
 window.addEventListener('unhandledrejection',e=>console.error('Dura renderer rejection',e.reason?.stack||e.reason));
-let activeGoal=false,fatalTimer,fatalAt=0;
+let minimized=false,activeGoal=false,fatalTimer,fatalAt=0;
 let shortcutLabel='Alt+D';
 const $=id=>document.getElementById(id),f=DuraFSM,api=window.desktop;
 let prefs,engine,streaming=false,silent=false,opening=false,epoch=0,notice,activity=0,training,profile,quiet=false;
@@ -87,6 +87,7 @@ $('talk').onclick=async()=>{
  }catch(e){api.call('holdResearch',false);if(id===epoch){stopTurn();wave.stop();$('orb').classList.remove('live');micError(e);note('Check microphone permission');$('status').textContent='REST'}}
 };
 function release(){
+ minimized=false;
  usingRest=false;localRecovery=false;$('retryLive').hidden=true;
  if(micInfo==='Mic active'||micInfo==='Mic muted')micInfo='Mic available';
  stopTurn();
@@ -95,14 +96,14 @@ function release(){
  const old=engine;engine=null;old?.close();wave.stop();frame(0);$('orb').classList.remove('live');
 }
 async function arm(){
- if(window.locked||!prefs?.wake||(!prefs.profile?.length&&!(prefs.porcupine&&prefs.pvKey))||prefs.mode!=='live'||!prefs.hasKey||!$('settings').hidden||f.state!=='IDLE')return;
+ if(window.locked||!prefs?.wake||(!prefs.profile?.length&&!(prefs.porcupine&&prefs.pvKey))||prefs.mode!=='live'||!prefs.hasKey||!$('settings').hidden||(!minimized&&f.state!=='IDLE'))return;
  const id=epoch;
  try{
  const detector=prefs.porcupine&&prefs.pvKey?await api.call('wakeModel'):prefs.profile;
- if(id!==epoch||window.locked)return;
+ if(id!==epoch||window.locked||(!minimized&&f.state!=='IDLE'))return;
  await startWakeWord(()=>{
    if(id!==epoch||window.locked)return;
-   const chime=new Audio('wake.wav');chime.volume=.2;chime.play().catch(()=>{});start();
+   const chime=new Audio('wake.wav');chime.volume=.2;chime.play().catch(()=>{});if(minimized)expand();else start();
  },detector);
  if(id===epoch){wakeInfo='Wake word: Active';diagnostic()}
  }catch(e){wakeInfo='Wake word: '+(e.name==='NotAllowedError'?'Mic denied':e.name)+' (using '+shortcutLabel+')';diagnostic()}
@@ -112,9 +113,17 @@ function close(privacy=false){
  return collapseToCircle({reason:'user_stop'});
 }
 function collapseToCircle({reason}={}){
- if(!['goal_completed','user_stop','fatal_error'].includes(reason))return false;
+ if(!['goal_completed','idle_minimize','user_stop','fatal_error'].includes(reason))return false;
  if(reason!=='user_stop'&&activeGoal)return false;
  if(reason==='fatal_error'&&(!fatalAt||Date.now()-fatalAt<4000))return false;
+ if(reason!=='user_stop'){
+   if(!$('settings').hidden||window.locked||$('request').value)return false;
+   minimized=true;engine?.setMuted(true);
+   $('pill').classList.remove('open');$('strip').hidden=true;
+   $('telemetry').setAttribute('aria-pressed','false');bounds();
+   if(!micMuted)arm();
+   return true;
+ }
  clearTimeout(fatalTimer);fatalAt=0;activeGoal=false;
  sessionStorage.removeItem('duraMuted');
  micMuted=false;
@@ -123,12 +132,13 @@ function collapseToCircle({reason}={}){
  state('IDLE');$('telemetry').setAttribute('aria-pressed','false');arm();return true;
 }
 function expand(){
+ if(minimized){minimized=false;stopWakeWord();if(engine)syncMic()}
  $('pill').classList.add('open');$('talk').hidden=prefs.mode!=='rest';$('mute').hidden=prefs.mode!=='live';
  $('mute').setAttribute('aria-pressed',!!quiet);$('mute').title=quiet?'Allow interruptions':'Block interruptions';$('request').placeholder='Ask Dura…';
 }
 function micStatus(){return silent?'Mic off':micMuted?'Muted':'Listening'}
 function syncMic(){
- engine.setMuted(micMuted);
+ engine.setMuted(minimized||micMuted);
  const button=$('micMute');
  button.hidden=false;
  button.setAttribute('aria-pressed',String(micMuted));
@@ -155,7 +165,7 @@ async function start(attach=null){
  });
  quiet=!!quiet;a.noInterrupt=quiet;silent=false;syncMic();
  $('orb').classList.add('live');wave.start();
- a.start(pcm=>{if(streaming&&!micMuted&&id===epoch&&!window.locked)api.audio(pcm,Date.now()-activity<250)})
+ a.start(pcm=>{if(!minimized&&streaming&&!micMuted&&id===epoch&&!window.locked)api.audio(pcm,Date.now()-activity<250)})
  .then(()=>{if(id===epoch){syncMic();
    for(const track of a.stream?.getAudioTracks()||[])track.onended=()=>{if(id===epoch){silent=true;$('micMute').hidden=true;micInfo='Mic disconnected';diagnostic();$('status').textContent='Mic off';note('Microphone disconnected · Type a request')}}}}).catch(e=>{if(id===epoch){micError(e);a.stopCapture();silent=true;$('micMute').hidden=true;note('Microphone unavailable · Type a request');$('status').textContent='Mic off'}});
  if(attach?.live){
@@ -201,7 +211,7 @@ function settings(){
  window.refreshRunLog?.();
  window.openGeneral?.();
  if(activeGoal)return note('Finish or stop the current task before changing settings');
- release();api.call('stop');state('IDLE');expand();$('settings').hidden=false;$('strip').hidden=true;$('telemetry').setAttribute('aria-pressed','false');note('');$('settings').scrollTop=0;profile=prefs.profile;$('memory').checked=prefs.memory!==false;$('desktop').checked=!!prefs.desktop;$('docsToken').value='';$('removeDocs').checked=false;$('pv').value='';$('pv').placeholder=prefs.pvKey?'Saved':'Optional';wakeLabel();
+ release();api.call('stop');state('IDLE');expand();$('settings').hidden=false;$('strip').hidden=true;$('telemetry').setAttribute('aria-pressed','false');note('');$('settings').scrollTop=0;profile=prefs.profile;$('memory').checked=prefs.memory!==false;$('desktop').checked=!!prefs.desktop;$('osPermissionMode').value=prefs.osPermissionMode||'ask';$('cloudVision').value=prefs.cloudScreenshotsEnabled===true?'always':prefs.cloudScreenshotsEnabled===false?'never':'ask';permissionHelp();$('docsToken').value='';$('removeDocs').checked=false;$('pv').value='';$('pv').placeholder=prefs.pvKey?'Saved':'Optional';wakeLabel();
  $('browser').value=prefs.browser||'electron';$('mode').value=prefs.mode;$('endpoint').value=prefs.ollamaEndpoint;$('model').value=prefs.ollamaModel;
  $('quiet').checked=prefs.quiet;$('wake').checked=prefs.wake;$('clear').checked=false;
  $('key').value='';$('key').placeholder=prefs.hasKey?'Saved · leave blank to keep':'Enter your API key';
@@ -236,12 +246,12 @@ $('record').onclick=async()=>{
 $('forget').onclick=()=>{stopWakeWord();profile=[];$('wake').checked=false;note('Save to forget the phrase')};
 $('settings').onsubmit=async e=>{
  e.preventDefault();stopWakeWord();
- const result=await api.call('save',{browser:$('browser').value,memory:$('memory').checked,desktop:$('desktop').checked,docsToken:$('docsToken').value.trim(),removeDocs:$('removeDocs').checked,pv:$('pv').value.trim(),mode:$('mode').value,key:$('key').value.trim(),clear:$('clear').checked,model:$('model').value.trim(),endpoint:$('endpoint').value,quiet:$('quiet').checked,wake:$('wake').checked,profile});
+ const result=await api.call('save',{browser:$('browser').value,memory:$('memory').checked,desktop:$('desktop').checked,osPermissionMode:$('osPermissionMode').value,cloudVision:$('cloudVision').value,docsToken:$('docsToken').value.trim(),removeDocs:$('removeDocs').checked,pv:$('pv').value.trim(),mode:$('mode').value,key:$('key').value.trim(),clear:$('clear').checked,model:$('model').value.trim(),endpoint:$('endpoint').value,quiet:$('quiet').checked,wake:$('wake').checked,profile});
  if(result.error)return note(result.error);
  localStorage.setItem('duraChime',String($('chime').checked));
  $('pv').value='';const changed=(prefs.browser||'electron')!==result.browser;prefs=result;quiet=prefs.quiet;close();note(changed?'Browser saved · Restart Dura to switch profiles':'Saved · '+shortcutLabel+' opens Dura');
 };
-$('orb').onclick=()=>{if(engine?.sources.size)engine.stopPlayback();else if(!$('settings').hidden)close();else if(f.state==='IDLE')start();else close()};
+$('orb').onclick=()=>{if(minimized){expand();return}if(engine?.sources.size)engine.stopPlayback();else if(!$('settings').hidden)close();else if(f.state==='IDLE')start();else close()};
 $('end').onclick=()=>close();
 $('mute').onclick=()=>{if(activeGoal)return note('Change interruption mode between tasks');quiet=!quiet;start()};
 $('telemetry').onclick=()=>{if(!$('settings').hidden){note('Close Settings to view telemetry');return}$('strip').hidden=!$('strip').hidden;$('telemetry').setAttribute('aria-pressed',!$('strip').hidden)};
@@ -274,6 +284,7 @@ api.on((name,v)=>{
    if(activeGoal){clearTimeout(fatalTimer);fatalAt=0;if(prefs&&$('settings').hidden&&!$('pill').classList.contains('open')){expand();state('LISTENING')}}
  }
  if(name==='summon'){
+   if(minimized){expand();$('request').focus();return}
    if(activeGoal){collapseToCircle({reason:'user_stop'});return}
    if(engine?.sources.size)engine.stopPlayback();
    if(f.state==='IDLE'||f.state==='ERROR'||usingRest)start();
@@ -383,3 +394,15 @@ api.call('settings').then(async s=>{prefs=s;wakeLabel();checkMic();quiet=s.quiet
    else{expand();state('LISTENING');usingRest=session.mode==='rest';$('talk').hidden=!usingRest;$('status').textContent='Working…'}
    window.restoreMotion?.(session);if(session.task&&!window.restoreMotion){$('activity').hidden=false;$('taskLine').textContent='Task '+session.task.id+'/'+session.total+' · '+session.task.label;$('taskLine').hidden=false}
  }else if(!window.locked&&s.mode!=='ollama'&&!s.hasKey)settings();else arm()});
+
+function permissionHelp(){
+ const disabled=!$('desktop').checked;
+ $('osPermissionMode').disabled=$('cloudVision').disabled=disabled;
+ $('modeHelp').textContent=disabled?'Enable desktop controls above.':({
+   ask:'Ask before pointer control, file moves and window snapping.',
+   trusted:'Allow clicks, typing, sending messages, snapping windows and organizing downloads across tasks.',
+   full_drive:'Also allow closing windows, deleting items, posting and opening downloaded documents without asking.'
+ })[$('osPermissionMode').value]+' Stop with Ctrl+Alt+Shift+D.';
+}
+$('desktop').addEventListener('change',permissionHelp);
+$('osPermissionMode').addEventListener('change',permissionHelp);

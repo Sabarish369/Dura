@@ -27,43 +27,57 @@ partial class DuraGuard {
      var item=AutomationElement.FromPoint(new System.Windows.Point(x,y));
      if(item==null||item.Current.IsPassword)return "PRIVATE";
      if(!SetCursorPos(x,y)||target!=GetForegroundWindow())return "FAILED";
+     var live=AutomationElement.FromPoint(new System.Windows.Point(x,y));
+     if(live==null||live.Current.IsPassword||!Automation.Compare(item,live)||Sensitive())return "PRIVATE";
+     if(target!=GetForegroundWindow()||GetAncestor(WindowFromPoint(new System.Drawing.Point(x,y)),2)!=target)return "FAILED";
      mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
    }else if(name=="osType"){
      var el=AutomationElement.FocusedElement;
      if(el==null||el.Current.ControlType!=ControlType.Edit||el.Current.IsPassword||target!=GetForegroundWindow())return "FAILED";
      var pattern=(ValuePattern)el.GetCurrentPattern(ValuePattern.Pattern);
      if(pattern.Current.IsReadOnly)return "FAILED";
+     if(Sensitive()||!Automation.Compare(el,AutomationElement.FocusedElement)||target!=GetForegroundWindow())return "PRIVATE";
      pattern.SetValue(value);
    }else if(name=="osKeyPress"){
      if(target!=GetForegroundWindow())return "FAILED";
+     if(Sensitive()||target!=GetForegroundWindow())return "PRIVATE";
      byte key=byte.Parse(value);keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);
    }else return "FAILED";
    return "OK";
  }
  static long overlay;
- static bool Sensitive(){
+ static bool Sensitive(){return LockReason()!=null;}
+ static string LockReason(){
    var desktop=OpenInputDesktop(0,false,1);
-   if(desktop==IntPtr.Zero)return true;
+   if(desktop==IntPtr.Zero)return "secure_desktop";
    CloseDesktop(desktop);
-   if(GetForegroundWindow().ToInt64()==overlay)return false;
+   var foreground=GetForegroundWindow();
+   if(foreground.ToInt64()==overlay)return null;
+   if(foreground==IntPtr.Zero)return "focus_unavailable";
+   var window=AutomationElement.FromHandle(foreground);
+   if(window==null)return "window_unavailable";
+   if(window.Current.ClassName=="Credential Dialog Xaml Host")return "credential_dialog";
    var a=AutomationElement.FocusedElement;
-   if(a==null)return false;
+   if(a==null)return "focus_unavailable";
    var p=a.Current;
-   if(p.ProcessId==Process.GetCurrentProcess().Id)return false;
-   if(p.IsPassword)return true;
+   if(p.IsPassword)return "password_field";
+   if(p.ControlType!=ControlType.Edit)return null;
    var name=(p.Name+" "+p.AutomationId).ToLowerInvariant();
-   if(p.ControlType==ControlType.Edit&&(name.Contains("one-time")||name.Contains("otp")||name.Contains("verification code")||name.Contains("password")))return true;
-   var window=AutomationElement.FromHandle(GetForegroundWindow());
-   return window!=null&&window.Current.ClassName=="Credential Dialog Xaml Host";
+   if(name.Contains("password")||name.Contains("passcode"))return "password_field";
+   if(System.Text.RegularExpressions.Regex.IsMatch(name,@"one[ -]?time|(?<![a-z])otp|verification code|2fa"))return "otp_field";
+   if(System.Text.RegularExpressions.Regex.IsMatch(name,@"card[ _-]?number|\bcvv\b|\bcvc\b|security code"))return "payment_field";
+   return null;
  }
  [STAThread] static void Main(string[] args){
    Console.InputEncoding=new UTF8Encoding(false);Console.OutputEncoding=new UTF8Encoding(false);
+   if(args.Length==1&&args[0]=="--job"){RunJob();return;}
    if(args.Length>0&&args[0].StartsWith("--")){try{Console.WriteLine(Request(args));}catch{Console.WriteLine("FAILED");}return;}
    var esc=new Thread(EscWatch);esc.IsBackground=true;esc.Start();
    if(args.Length>0)long.TryParse(args[0],out overlay);
    Console.InputEncoding=Encoding.UTF8;
-   var monitor=new Thread(()=>{bool? last=null;while(true){
-     try{bool value=Sensitive();if(value!=last){Console.WriteLine(value?"LOCK":"SAFE");last=value;}}catch{}
+   var monitor=new Thread(()=>{while(true){
+     string reason;try{reason=LockReason();if(reason=="focus_unavailable"||reason=="window_unavailable"){Thread.Sleep(60);reason=LockReason();}}catch{reason="uia_unavailable";}
+     Console.WriteLine(reason==null?"SAFE":"LOCK:"+reason);
      Thread.Sleep(250);
    }});
    monitor.IsBackground=true;monitor.Start();

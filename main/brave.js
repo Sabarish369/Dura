@@ -29,7 +29,7 @@ class Brave{
    const marker='data:text/html,Dura-'+randomUUID();
    const args=['--remote-debugging-address=127.0.0.1','--remote-debugging-port='+this.port,'--user-data-dir='+dir,'--no-first-run','--no-default-browser-check','--disable-background-mode','--disable-session-crashed-bubble'];
    if(this.host.testing)args.push(this.host.windowTest?'--start-minimized':'--headless=new','--disable-gpu');
-   const child=this.child=spawn(exe,[...args,marker],{stdio:['ignore','ignore','pipe'],windowsHide:!!this.host.testing});
+   const child=this.child=require('./killSwitch').track(spawn(exe,[...args,marker],{stdio:['ignore','ignore','pipe'],windowsHide:!!this.host.testing}));
    let failed=false,reported='';
    child.stderr.setEncoding('utf8');
    child.stderr.on('data',chunk=>{reported=(reported+chunk).slice(-8000)});
@@ -48,13 +48,14 @@ class Brave{
      }catch{}
    }
    if(!url){if(child.exitCode===null)child.kill();throw Error('Brave debugging endpoint unavailable')}
+   try{
    const ws=this.ws=new WebSocket(url);
    await new Promise((resolve,reject)=>{
      const timer=setTimeout(()=>reject(Error('Brave connection timed out')),4000);
      ws.onopen=()=>{clearTimeout(timer);resolve()};
      ws.onerror=()=>{clearTimeout(timer);reject(Error('Brave connection failed'))};
    });
-   ws.onmessage=e=>this.receive(JSON.parse(e.data));
+   ws.onmessage=e=>{try{this.receive(JSON.parse(e.data))}catch{ws.close()}};
    ws.onclose=()=>this.disconnected();
    this.dir=this.host.testing?path.join(app.getPath('userData'),'downloads'):app.getPath('downloads');
    fs.mkdirSync(this.dir,{recursive:true});
@@ -63,9 +64,10 @@ class Brave{
    const {targetInfos}=await this.command('Target.getTargets');
    const first=targetInfos.find(t=>t.url===marker)||targetInfos.find(t=>t.type==='page');
    if(!first)throw Error('Missing Dura tab');
-   this.first=await this.attach(first);
+   this.first=await this.attach(first,'dura');
    this.active=true;
    return this;
+   }catch(e){await this.close();throw e}
  }
  command(method,params={},sessionId){
    if(this.ws?.readyState!==1)return Promise.reject(Error('Brave disconnected'));
@@ -102,6 +104,7 @@ class Brave{
    }
    if(method==='Target.targetCrashed'||method==='Inspector.targetCrashed'){
      if(this.active&&(tab===host.current||a.targetId===host.current?.wc.id))host.failover('Brave tab crashed');
+     else {const crashed=tab||host.tabs.find(t=>t.wc.id===a.targetId);if(crashed)this.remove(crashed)}
    }
    if(method==='Browser.downloadWillBegin'){
      const source=host.tabs.find(t=>t.frame===a.frameId)||host.current;
@@ -146,11 +149,11 @@ class Brave{
      },180);
    }
  }
- attach(t){
-   if(!this.jobs.has(t.targetId))this.jobs.set(t.targetId,this.makeTab(t));
+ attach(t,owner='user'){
+   if(!this.jobs.has(t.targetId))this.jobs.set(t.targetId,this.makeTab(t,owner));
    return this.jobs.get(t.targetId);
  }
- async makeTab(t){
+ async makeTab(t,owner){
    const targetId=t.targetId;
    const {sessionId}=await this.command('Target.attachToTarget',{targetId,flatten:true});
    const send=(method,params)=>this.command(method,params,sessionId);
@@ -180,7 +183,7 @@ class Brave{
    }};
    this.sessions.set(sessionId,tab);
    await send('Page.enable');
-   this.host.tabs.push(tab);this.host.tabRegistry.track(tab);
+   this.host.tabs.push(tab);this.host.tabRegistry.track(tab,owner);
    return tab;
  }
  async open(url,newWindow=false,privateMode=false,owner="dura"){
@@ -189,7 +192,7 @@ class Brave{
    if(!tab||tab.closed||newWindow||privateMode){
      const options=privateMode?await this.command('Target.createBrowserContext',{disposeOnDetach:true}):{};
      const {targetId}=await this.command('Target.createTarget',{url:'about:blank',newWindow,...options});
-     tab=await this.attach({targetId,url:'about:blank'});
+     tab=await this.attach({targetId,url:'about:blank'},owner);
    }
    this.host.tabRegistry.track(tab,owner);tab.privateMode=privateMode;await tab.win.focus();await tab.wc.loadURL(url);return tab;
  }
@@ -215,9 +218,10 @@ class Brave{
  }
  async close(){
    this.stopping=true;this.active=false;
-   if(this.ws?.readyState===1)await this.command('Browser.close').catch(()=>{});
+   if(this.ws?.readyState===1)await Promise.race([this.command('Browser.close').catch(()=>{}),wait(1200)]);
    this.ws?.close();
    if(this.child?.exitCode===null)await Promise.race([new Promise(r=>this.child.once('exit',r)),wait(2000)]);
+   if(this.child?.exitCode===null&&!this.child.killed)this.child.kill();
  }
 }
 module.exports=Brave;

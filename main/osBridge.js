@@ -14,7 +14,7 @@ function pick(map,key){
  if(typeof key!=='string'||!Object.hasOwn(map,key))throw Error('Unsupported Windows option');
  return map[key];
 }
-const nativeRun=promisify(execFile);
+const nativeRun=require('./killSwitch').run;
 function bridge({enabled,platform=process.platform,run=nativeRun,desktop=shell,files=fs}){
  const ps=(script,signal)=>run(powershell,['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop';"+script],{windowsHide:true,signal,timeout:12000,maxBuffer:65536});
  async function keys(code,count,signal){

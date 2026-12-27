@@ -16,6 +16,33 @@ partial class DuraGuard {
  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int mask,bool inherit,int pid);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetUserObjectInformation(IntPtr h,int code,StringBuilder value,int len,out int needed);
+ [DllImport("kernel32.dll")]static extern IntPtr CreateJobObject(IntPtr options,string name);
+ [DllImport("kernel32.dll")]static extern bool SetInformationJobObject(IntPtr job,int kind,IntPtr data,int size);
+ [DllImport("kernel32.dll")]static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+ [DllImport("ntdll.dll")]static extern int NtQueryInformationProcess(IntPtr process,int kind,[Out] IntPtr[] info,int length,out int used);
+ static int Parent(IntPtr process){
+   var info=new IntPtr[6];int used;
+   return NtQueryInformationProcess(process,0,info,info.Length*IntPtr.Size,out used)==0?info[5].ToInt32():-1;
+ }
+ static void RunJob(){
+   IntPtr job=CreateJobObject(IntPtr.Zero,null);
+   if(job==IntPtr.Zero)return;
+   int size=IntPtr.Size==8?144:112;
+   var data=Marshal.AllocHGlobal(size);
+   try{
+     Marshal.Copy(new byte[size],0,data,size);Marshal.WriteInt32(data,16,0x2000);
+     if(!SetInformationJobObject(job,9,data,size))return;
+     int parent=Parent(Process.GetCurrentProcess().Handle);if(parent<=0)return;
+     string line;
+     while((line=Console.ReadLine())!=null){
+       int pid;if(!int.TryParse(line,out pid)||pid<=0)continue;
+       var child=OpenProcess(0x1101,false,pid);if(child==IntPtr.Zero)continue;
+       try{
+         if(Parent(child)==parent&&!AssignProcessToJobObject(job,child))Console.WriteLine("UNAVAILABLE");
+       }finally{CloseHandle(child);}
+     }
+   }finally{Marshal.FreeHGlobal(data);CloseHandle(job);}
+ }
  static void EscWatch(){
    var sw=new Stopwatch();bool sent=false;
    while(true){

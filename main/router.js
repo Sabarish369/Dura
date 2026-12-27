@@ -16,35 +16,47 @@ const web=/https?:\/\/|www\.|\b[\w-]+\.(?:com|org|net|edu|gov|io|ai|app|co|dev|u
 const lookup=/\b(?:search(?:ing)?|research(?:ing)?|look ?up|google|find online|fact.check)\b/i;
 const system=/\b(?:desktop|native app|on my (?:computer|pc)|windows?|files?|folders?|downloads|start menu|taskbar|night light|volume|brightness|control panel|bluetooth|wi-?fi|wallpaper|airplane mode|dark mode|light mode|touchpad|display settings|printer|battery|power settings)\b/i;
 const browserWork=/\b(?:docs?|sheets?|forms?|chrome|firefox|brave|edge|document|(?:the |a )?table here|scroll|go back|refresh page|this page|browser history)\b/i;
-const question='Which desktop app or website do you mean?';
+
 function surface(text,ctx){
  const {origin}=ctx,base={origin,text},os={...base,lane:'vlm_os',mode:'drive'};
+ const direct=require('./directSite')(text);
+ if(direct)return {...base,lane:'browser',ruleId:'browser.navigate',direct};
  const tabs=require('./tabCommands').parse(text);
  if(tabs)return {...os,mode:tabs.preview?'dry_run':'drive',tabs,ruleId:tabs.undo?'restore_tabs':'close_tabs_batch'};
  if(/^snap (?:my |the )?windows(?: side by side)?[.!?]?$/i.test(text))return {...os,snap:true,ruleId:'windows.snap'};
- const hit=parse(text);
+ const hit=/^(?:open|launch|start) .+? (?:and then|then|and) (?:search|find|click|type|scroll|press)\b/i.test(text)?null:parse(text);
  if(hit)return {...os,native:true,...hit,ruleId:'desktop.command',signalIds:[hit.action||'invalid']};
  const prefix=text.match(/^(dry[ _-]?run|guide(?: me)?|background|drive)(?: mode)?[ :,.-]+(.+)/i);
  const body=prefix?.[2]||text;
  const app=installed.match(body,ctx.appIndex);
  const explicit=web.test(body);
+ const compound=body.match(/^(?:open|launch|start) (.+?) (?:and then|and|then) (?:search|find|click|type|scroll|press)\b/i);
+ if(!explicit&&compound&&!prefix&&/^[a-z0-9 +_-]{2,60}$/i.test(compound[1])){
+   const targetApp=installed.match(compound[1],ctx.appIndex)||compound[1].toLowerCase();
+   return {...os,targetApp,universal:true,ruleId:'desktop.sequence'};
+ }
+ if(!explicit&&!app&&!prefix&&ctx.desktop!==false&&/^(?:(?:please|can you|could you) )?(?:click|double[ -]click|press|type|scroll|select|focus|switch apps|switch windows|search (?:here|for)|find|look for|filter)\b/i.test(body)&&!/(?:online|web search|research|this page|in (?:my )?browser|website|google|on the web|look up how)/i.test(body)&&!ctx.browserFocused)
+   return {...os,universal:true,activeWindow:true,ruleId:'desktop.foreground'};
  const search=lookup.test(body);
+ if(!explicit&&app&&search&&!prefix&&/\b(?:in|inside|using|on|within)\b/i.test(body)&&!/(?:how to|reviews?|features?|pricing|news)\b/i.test(body))return {...os,targetApp:app,universal:true,ruleId:'desktop.search'};
  const native=system.test(body);
  const topic=search&&!native&&(/\b(?:what|why|when|how|whether|news|reviews?|features?|pricing)\b/i.test(body)||
    !/\b(?:in|inside|using|on|within|via|through|open|launch|my|messages|contacts|chats|playlist)\b/i.test(body));
  const launch=polite(body).match(/^(?:open|launch|start|run) (?:the )?(.+?)(?: desktop app| app)?$/)?.[1];
- if(!explicit&&!app&&launch&&launch!=='desktop'&&!native&&!browserWork.test(body)&&
+ if(!prefix&&!explicit&&!app&&launch&&launch!=='desktop'&&!native&&!browserWork.test(body)&&
     !/^(?:my |the )?(?:notes|mail|messages|calendar|music|photos|it|this|that|something|a new tab)$/.test(launch)&&/^[a-z0-9 +_-]{2,60}$/i.test(launch))
-   return {...base,lane:'clarify',stage:'resolve_app',code:'app_not_found',reasonCode:'app_not_found',ruleId:'desktop.not_found',error:"I couldn't find "+launch+". [resolve_app · app_not_found]"};
+   return {...os,targetApp:launch,openInstalled:true,universal:true,ruleId:'desktop.installed'};
  if(!explicit&&!app&&launch&&launch!=='desktop'&&/\bdesktop app[.!?]*$/i.test(body)&&!installed.launchable(launch))return {...base,lane:'clarify',reasonCode:'app_not_found',ruleId:'desktop.not_found',error:'No supported desktop app matched. Check the installed name.'};
  if(!explicit&&(native||app&&!topic||launch&&['chrome','google chrome'].includes(launch))){
    const mode=!prefix?'drive':/^dry/i.test(prefix[1])?'dry_run':/^guide/i.test(prefix[1])?'guide':prefix[1].toLowerCase();
    const command={...os,text:body,mode,targetApp:app,ruleId:app?'desktop.app':'desktop.system'};
+   if(mode==='drive'&&launch&&app&&!installed.launchable(launch)&&launch===app)return {...command,openInstalled:true,universal:true};
    if(mode==='drive'&&launch&&installed.launchable(launch))return {...command,desktopApp:launch};
    return {...command,implicit:true};
  }
  if(explicit||search||browserWork.test(body)||/\b(?:this site|website|page|webpage|link|email|inbox|browser|reload|bookmark|webpage|web search)\b/i.test(body))return {...base,lane:'browser',ruleId:explicit?'browser.explicit':search?'browser.lookup':'browser.context'};
- return {...base,lane:'clarify',ruleId:'missing.surface',error:question,reasonCode:'ambiguous_surface'};
+ if(ctx.desktop!==false&&!ctx.browserFocused&&/\b(?:tap|choose|navigate|expand|collapse|drag|move|toggle|highlight|select|show me|go to|open this|use this)\b/i.test(body))return {...os,universal:true,activeWindow:true,ruleId:'desktop.foreground'};
+ return {...base,lane:'browser',ruleId:'browser.context'};
 }
 function route(original,ctx){
  const {origin,memory}=ctx;
@@ -60,7 +72,7 @@ function route(original,ctx){
  const skill=require('./skills').match(text,origin);
  if(skill)return [{...skill,ruleId:'skill.trigger',signalIds:[skill.skill]}];
  const one=surface(text,ctx);
- if(/\b(?:send|type|dictate)\b.*\b(?:saying|that says|message|text)\b/i.test(text)||one.tabs||one.native||one.snap||/["“”]|[a-z]:\\|^(?:type|paste|write|say|translate|summarize|tell me|guide|dry[ _-]?run|background)\b/i.test(text))return [one];
+ if(one.direct||one.universal||/\b(?:send|type|dictate)\b.*\b(?:saying|that says|message|text)\b/i.test(text)||one.tabs||one.native||one.snap||/["“”]|[a-z]:\\|^(?:type|paste|write|say|translate|summarize|tell me|guide|dry[ _-]?run|background)\b/i.test(text))return [one];
  const chunks=text.split(/(?:,\s*(?:and |then )?|\s+(?:and then|then|and)\s+)(?=(?:put|paste|write|save|copy|open|launch|search|look up|research|turn|set|mute|lower|raise|close|create|send|start|add|switch|show)\b)/i);
  if(chunks.length===1)return [one];
  const parts=chunks.map(t=>surface(t.trim(),ctx));
@@ -90,7 +102,7 @@ async function execute(parts,origin,{queue,browser,valid,harness}){
  for(let i=0;i<parts.length;){
    if(!valid())return {ok:false,error:'Cancelled',results};
    if(parts[i].lane==='browser'){
-     const result=await browser(parts[i++].text);
+     const part=parts[i++];const result=await browser(part.text,part.direct);
      if(!result?.done||result.outcome==='partial')return {ok:false,error:'Browser step incomplete',results};
      results.push(result);
    }else{

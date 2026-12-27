@@ -56,7 +56,7 @@ app.whenReady().then(async()=>{
  const guide=require('./osOverlay').overlay();
  emergency=require('./killSwitch').create({shortcuts:globalShortcut,key:require('../config/os_privacy.json').killHotkey,stop:()=>{runs.kill();stop?.()},clearOverlay:guide.clear,emit});
  browser.desktopActions=require('./desktopActions').create({enabled,native:require('./osNative').create(emergency),telemetry:require('./osTelemetry').logger(app.getPath('userData'),true),bridge:require('./osBridge').bridge({enabled}),blur:()=>{if(win.isFocused())win.blur()}});
- browser.osRuntime={root:app.getPath("userData"),language:app.getSystemLocale(),guide,enabled,desktopActions:browser.desktopActions,openSettings:uri=>require('electron').shell.openExternal(uri),kill:emergency,telemetry:require('./osTelemetry').logger(app.getPath('userData'),true),client:require('./osClient').client(emergency,()=>emit('osStatus','Paused: you took over'))};
+ browser.osRuntime={root:app.getPath("userData"),language:app.getSystemLocale(),guide,enabled,desktopActions:browser.desktopActions,openSettings:uri=>{if(!/^ms-settings:[a-z0-9-]*$/i.test(uri))throw Error('Invalid settings URI');return require('electron').shell.openExternal(uri)},kill:emergency,telemetry:require('./osTelemetry').logger(app.getPath('userData'),true),client:require('./osClient').client(emergency,()=>{emergency.trigger();emit('osStatus','Paused: you took over')})};
  // Model tool calls never carry trusted input provenance.
  browser.systemTools={perform:async()=>{throw Error(require('./osGate').check({},'untrusted').error)}};
  const queue=new Queue(browser,emit,()=>guard?.locked);
@@ -75,7 +75,7 @@ app.whenReady().then(async()=>{
  };
  position();screen.on('display-metrics-changed',position);
  let hit,ignoring=false;
- ipcMain.on('bounds',(e,r)=>{if(!win.isDestroyed()&&e.sender===win.webContents)hit=r});
+ ipcMain.on('bounds',(e,r)=>{if(!win.isDestroyed()&&e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame&&Array.isArray(r)&&r.length<=256&&r.every(b=>b&&[b.x,b.y,b.right,b.bottom].every(Number.isFinite)))hit=r});
  pointer=setInterval(()=>{
    if(!hit||win.isDestroyed()||!win.isVisible())return;
    const pt=screen.getCursorScreenPoint(),b=win.getBounds();
@@ -83,12 +83,12 @@ app.whenReady().then(async()=>{
    const ignore=!hit.some(r=>x>=r.x&&x<=r.right&&y>=r.y&&y<=r.bottom);
    if(ignore!==ignoring){win.setIgnoreMouseEvents(ignore,{forward:true});ignoring=ignore}
  },32);
- guard=new Guard(browser,win.getNativeWindowHandle().readBigInt64LE(),locked=>{
-   if(locked){runs.log.append('guard_event',{guardType:'privacy_pause'});stop?.();emit('privacy',true);if(!test)setTimeout(()=>{if(guard.locked&&!win.isDestroyed())win.hide()},1900)}
+ guard=new Guard(browser,win.getNativeWindowHandle().readBigInt64LE(),(locked,reason)=>{
+   if(locked){runs.log.append('guard_event',{guardType:'privacy_pause',reasonCode:reason,location:reason.startsWith('native_')?'native':'browser'});stop?.();emit('privacy',true);if(!test)setTimeout(()=>{if(guard.locked&&!win.isDestroyed())win.hide()},1900)}
    else{emit('privacy',false);if(!test&&!win.isDestroyed())win.showInactive()}
- });
+ },emergency);
  guard.onEmergency=()=>emergency.trigger();
- browser.pause=()=>guard.set(true);
+ browser.pause=()=>guard.set(true,'browser_sign_in');
  browser.os=new (require('./osControl'))(guard);
  browser.os.perform=async()=>{if(!browser.os.allowed)throw Error('ACCESSIBILITY_PERMISSION_REQUIRED');return browser.systemTools.perform()};
  if(!test)browser.switchApp=browser.systemTools.perform;
@@ -126,4 +126,4 @@ app.on('before-quit',event=>{
    event.preventDefault();app.isQuitting=true;stop?.();guard?.close();
    managed.shutdown().finally(()=>app.quit());return;
  }
- app.isQuitting=true;stop?.();clearInterval(pointer);guard?.close();globalShortcut.unregisterAll()});
+ app.isQuitting=true;stop?.();clearInterval(pointer);guard?.close();emergency?.dispose();globalShortcut.unregisterAll()});

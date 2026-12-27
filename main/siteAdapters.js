@@ -481,10 +481,12 @@ async function copyAnswer(b,{site,targetIndex=-1},transfer=false){
  if(!Number.isInteger(targetIndex))throw Error('Specify a whole answer index');
  const active=b.current&&identify(b.current.wc.getURL(),b);
  if(!['gemini','chatgpt'].includes(active)||site&&target(site,b).name!==active)throw Error('Activate the requested Gemini or ChatGPT conversation first');
- if(targetIndex===-1)await aiWait.waitForAiResponse(b,{site:active});
+ const sourceTab=b.current;
+ if(targetIndex===-1||transfer)await aiWait.waitForAiResponse(b,{site:active});
  const s=session(b),clip=getClip(b);
  const {markup,point}=await s.inspect('answer',active,targetIndex);
  const answer={...await require('./documentTools').format(markup),point};
+ if(targetIndex===-1||transfer)await aiWait.confirmReady(b,sourceTab,active);
  if(transfer)return answer;
  if(answer.point){
    const before=await clip.readText();

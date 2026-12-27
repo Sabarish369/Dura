@@ -5,7 +5,7 @@ class LoopGuard{
  }
  state(id){if(!this.states.has(id)){if(this.states.size>=32)this.states.delete(this.states.keys().next().value);this.states.set(id,{n:0,reminders:0,forced:0})}return this.states.get(id)}
  kill(){this.states.clear()}
- recordToolCall(id){const s=this.state(id);s.n=s.forced=0;this.record({guardType:'reset',streak:0})}
+ recordToolCall(id){const s=this.state(id);s.n=s.forced=s.reminders=0;this.record({guardType:'reset',streak:0})}
  evaluateTurn(id,{text='',hasToolCall,goalIncomplete,lane,capabilitiesHint='',refusal,forced}){
  const s=this.state(id);
  const decide=(action,guardType=action)=>{

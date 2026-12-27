@@ -36,7 +36,7 @@ partial class Program {
    foreach(var p in Process.GetProcesses()){
      bool keep=false;
      try{
-       if(p.Id==launcher)launcherAlive=true;
+       if(launcher>0 && p.Id==launcher)launcherAlive=true;
        var name=p.ProcessName;
        if(name.Equals("WerFault",StringComparison.OrdinalIgnoreCase))wer=true;
        if(!AppMatches(cfg,name,"",null)&&(!cfg.TryGetProperty("family",out _)||!AppMatches(cfg,name,Identity(p.Id),null)))continue;
@@ -77,10 +77,13 @@ partial class Program {
    var h=(IntPtr)long.Parse(q.GetProperty("hwnd").GetString());
    var w=Info(h);
    if(w.blocked)throw new GuardStop("privacy_window_blocked");
-   if(w.pid!=q.GetProperty("pid").GetInt32()||w.pid!=q.GetProperty("contentPid").GetInt32()||
-      !AppMatches(cfg,w.processName,Identity(w.pid),ClassName(h)))return new{requested=false};
+   var content=Content(h,w);var inner=Info(content);
+   if(inner.blocked)throw new GuardStop("privacy_window_blocked");
+   if(w.pid!=q.GetProperty("pid").GetInt32()||inner.pid!=q.GetProperty("contentPid").GetInt32()||
+      !AppMatches(cfg,inner.processName,Identity(inner.pid),ClassName(h)))return new{requested=false};
    Protect(AutomationElement.FromHandle(h));
-   if(Info(h).blocked)throw new GuardStop("privacy_window_blocked");
+   if(content!=h)Protect(AutomationElement.FromHandle(content));
+   if(Info(h).blocked||Info(content).blocked||Info(h).pid!=w.pid||Info(content).pid!=inner.pid)throw new GuardStop("privacy_window_blocked");
    if(kind=="restore")return new{requested=ShowWindowAsync(h,9)};
    if(kind=="primary"&&OffPrimary(h))return new{requested=SetWindowPos(h,0,32,32,0,0,0x15)};
    return new{requested=false};

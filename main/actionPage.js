@@ -10,14 +10,15 @@ module.exports=function actionPage(op,a){
  };
  const visible=n=>n.getClientRects().length&&n.checkVisibility({checkVisibilityCSS:true,checkOpacity:true});
  const protectedField='input[type=file],input[type=password],input[autocomplete*="cc-"],[autocomplete~="one-time-code"]';
- const blocked=e=>!e||e.matches(protectedField)||e.closest('[inert],[aria-disabled=true],:disabled');
+ const blocked=e=>!e||privateTarget(e)||e.matches(protectedField)||e.closest('[inert],[aria-disabled=true],:disabled');
  const dimensions=()=>({width:innerWidth,height:innerHeight,x:scrollX,y:scrollY});
  if(op==='guard'){
-   if([...document.querySelectorAll('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],[id="captcha"],[id="challenge-form"],input[autocomplete*="cc-"]')].some(visible)
+   if([...document.querySelectorAll('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],[id="captcha"],[id="challenge-form"]')].some(visible)
      ||/verify (?:that )?you are human|i.m not a robot|complete the captcha/i.test(document.body?.innerText?.slice(0,2000)||''))return {error:'Human verification or protected checkout requires manual input'};
    return dimensions();
  }
  if(op==='snapshot'){
+   if(hasSensitiveField(document,true))return {error:'Protected fields excluded from accessibility. Use the DOM index.'};
    const yaml=pw.ariaSnapshot(document.body,{mode:'expect'});
    return {yaml:yaml.slice(0,16000),truncated:yaml.length>16000};
  }
@@ -27,6 +28,7 @@ module.exports=function actionPage(op,a){
    if(!els.length)return {missing:true};
    if(els.length>1&&a.unique)return {ambiguous:true};
    const el=els[0];
+   if(privateTarget(el))return {error:'PRIVACY_PAUSE'};
    if(blocked(el))return {error:'Protected or disabled control'};
    el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
    const r=el.getBoundingClientRect(),x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;
@@ -36,6 +38,7 @@ module.exports=function actionPage(op,a){
  }
  if(op==='fill'||op==='press'){
    const el=globalThis.duraRole;
+   if(el?.isConnected&&privateTarget(el))return {error:'PRIVACY_PAUSE'};
    if(!el?.isConnected||blocked(el))return {error:'Control changed'};
    if(op==='fill'){
      if(el.readOnly||!(el.matches('input,textarea')||el.isContentEditable))return {error:'Control is not writable'};
@@ -51,6 +54,7 @@ module.exports=function actionPage(op,a){
    return {ready:!blocked(e)&&!e.readOnly&&(e.matches('input,textarea')||e.isContentEditable||e.matches('canvas,[role=textbox]'))};
  }
  const e=hit(a.x,a.y);
+ if(privateTarget(e))return {error:'PRIVACY_PAUSE'};
  if(blocked(e)||a.role&&!globalThis.duraRole?.contains(e))return {error:'Protected or changed target'};
  if(op==='check')return {same:e===globalThis.duraHit};
  globalThis.duraHit=e;

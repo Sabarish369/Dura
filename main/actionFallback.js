@@ -40,7 +40,7 @@ async function execute(b,name,args={},g){
    if(r.result.value?.error)throw Error(r.result.value.error);
    return r.result.value;
  };
- const ui=(op,a={})=>run('('+page+')('+JSON.stringify(op)+','+JSON.stringify(a)+')');
+ const ui=(op,a={})=>run('(()=>{'+require('./privateFields').source+';return ('+page+')('+JSON.stringify(op)+','+JSON.stringify(a)+')})()');
  async function guard(){
    check();if(await b.sensitive())throw Error('PRIVACY_PAUSE');
    return ui('guard');
@@ -50,6 +50,7 @@ async function execute(b,name,args={},g){
    await run('(()=>{const module={};'+injected+'\nglobalThis.duraPlaywright=new (module.exports.InjectedScript())(globalThis,{isUnderTest:false,sdkLanguage:"javascript",testIdAttributeName:"data-testid",stableRafCount:1,browserName:"chromium",customEngines:[]});return true})()');
  }
  const snapshot=async()=>{
+   if(await b.sensitive(undefined,true))throw Error('Protected fields excluded from accessibility. Use the DOM index.');
    b.emit('actionTier',2);
    t.aria=await ui('snapshot');
    return {tier:2,...t.aria};
@@ -58,6 +59,7 @@ async function execute(b,name,args={},g){
    if(t.view&&Date.now()-t.view.at<=90000&&['x','y','width','height'].every(k=>t.view[k]===viewport[k]))return {tier:3,width:t.view.w,height:t.view.h,alreadyCaptured:true};
    if(!t.aria)await snapshot();
    await guard();
+   if(await b.sensitive(undefined,true))throw Error('Protected fields excluded from capture. Use the DOM index.');
    const scale=Math.min(1,1280/viewport.width);
    let timeout;
    const {data}=await Promise.race([cmd('Page.captureScreenshot',{format:'jpeg',quality:55,fromSurface:true,captureBeyondViewport:false,clip:{x:viewport.x,y:viewport.y,width:viewport.width,height:viewport.height,scale}}),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Capture timed out. Bring the tab to the foreground.')),6000)})]).finally(()=>clearTimeout(timeout));
@@ -67,7 +69,7 @@ async function execute(b,name,args={},g){
    const originalWidth=img.getSize().width;
    if(originalWidth>1280)img=img.resize({width:1280});
    const {width:w,height:h}=img.getSize();
-   if(JSON.stringify(await guard())!==JSON.stringify(viewport))throw Error('Viewport changed. Inspect again.');
+   if(await b.sensitive(undefined,true)||JSON.stringify(await guard())!==JSON.stringify(viewport))throw Error('Viewport changed. Inspect again.');
    t.view={...viewport,w,h,at:Date.now()};
    t.image=w===originalWidth?data:img.toJPEG(55).toString('base64');
    b.emit('actionTier',3);
@@ -79,7 +81,7 @@ async function execute(b,name,args={},g){
  let point;
  if(role){
    if(!/^[a-z]+$/.test(args.role)||typeof args.name!=='string'||!args.name.trim()||!['fill','click','dblclick','press'].includes(args.action))throw Error('Specify role, accessible name and action');
-   if(!t.aria)await snapshot();
+   if(!t.aria&&!await b.sensitive(undefined,true))await snapshot();
    point=await ui('role',args);
    if(point.ambiguous)return {...await snapshot(),executed:false,reason:'Ambiguous control. Choose the specific target.'};
    if(point.missing)return {...await vision(),executed:false};

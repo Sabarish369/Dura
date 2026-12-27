@@ -29,19 +29,23 @@ module.exports=function router(win,browser,queue,guard,emit){
  let generation=0;
  async function interrupt(){
    const id=++generation;
+   audit.kill();clearTimeout(timer);
+   // Keep the socket generation alive for barge-in. Invalidate its old turn separately.
+   if(!live)serial++;
    checking?.abort();voiceAbort.abort();voiceAbort=new AbortController();
    if(queue.pending())queue.mark('CANCELLED');
    browser.osRuntime?.guide.clear();
-   busy=false;processing=Promise.resolve();emit('interrupt');
+   emit('interrupt');
    if(queue.inFlight){
      emit('osStatus','Stopping current action…');
-     await queue.tail;
    }
+   await queue.tail;
+   if(id===generation)busy=false;
    return id===generation&&!guard.locked;
  }
  const halt=/^(?:please )?(?:stop|cancel|interrupt|abort)(?: (?:the |this |current )*task)?[.!]?$/i;
  if(!browser.testing)void require('./appNames').index().catch(()=>{});
- const routeInput=(text,origin)=>routes.routeWithApproval(text,{origin,memory,activeGoal:queue.pending()});
+ const routeInput=(text,origin)=>routes.routeWithApproval(text,{origin,memory,activeGoal:queue.pending(),desktop:browser.os.allowed,browserFocused:!!browser.current?.win?.isFocused?.()});
  const voiceTurn=text=>routeInput(text,'user_voice');
  const typedTurn=text=>routeInput(text,'user_typed');
  function consume(part){
@@ -62,7 +66,7 @@ module.exports=function router(win,browser,queue,guard,emit){
  }
  if(!browser.testing)browser.windows.perform=browser.systemTools.perform;
  async function local(parts,origin){
-   const token=serial;
+   let token=serial;
    if(parts.length===1&&parts[0].lane==='assistant'){
      if(guard.locked)return {ok:false,error:'Paused: your turn'};
      const part=parts[0],words=part.text,g={origin,words};
@@ -103,11 +107,23 @@ module.exports=function router(win,browser,queue,guard,emit){
      emit('osStatus',result.ok?'OS (Beta) · Verified':result.error);return result;
    }
    if((busy||queue.inFlight||queue.pending()||checking)&&!await interrupt())return {ok:false,error:'Stopped'};
+   token=serial;
    const rev=generation;busy=true;
    try{
+     if(parts.some(p=>p.activeWindow)&&win.isFocused()){win.blur();await new Promise(r=>setTimeout(r,80))}
      const outcome=await routes.execute(parts,origin,{queue,harness,valid:()=>rev===generation&&serial===token&&!guard.locked,
-       browser:async text=>{
+       browser:async (text,direct)=>{
          const g=requestGoal(text,origin);
+         if(direct){
+           try{
+             const result=await queue.enqueue(g,direct);
+             if(result?.ok===false)throw Error(result.error||'Navigation failed');
+             return await queue.enqueue(g,{name:'completeGoal',args:{}});
+           }catch(error){
+             if(g===queue.pending())queue.block(g,error.message);
+             throw error;
+           }
+         }
          await queue.plan(g,input=>planStep(input,token));
          return {done:g.status==='DONE',outcome:g.outcome};
        }});
@@ -116,11 +132,14 @@ module.exports=function router(win,browser,queue,guard,emit){
    finally{if(token===serial&&rev===generation)busy=false}
  }
  const file=path.join(app.getPath('userData'),'preferences.json');
- let settings={mode:'live',ollamaEndpoint:'http://localhost:11434',ollamaModel:'llama3.2'};
+ const permissionPolicy=require('./osPermissions');
+ let settings={osPermissionMode:'ask',mode:'live',ollamaEndpoint:'http://localhost:11434',ollamaModel:'llama3.2'};
  try{
    const saved=JSON.parse(fs.readFileSync(file));
    settings={...settings,...saved,geminiApiKey:saved.secret?safeStorage.decryptString(Buffer.from(saved.secret,'base64')):''};
  }catch{}
+ settings.osPermissionMode=permissionPolicy.normalize(settings.osPermissionMode);
+ permissionPolicy.configure(()=>settings);
  if(settings.mode==='rest_fallback')settings.mode='rest';
  const vendor=path.join(__dirname,'../vendor/porcupine');
  const models=['hey_dura.ppn','porcupine_params.pv'];
@@ -267,15 +286,15 @@ const {action,refusal}=require('../renderer/actionIntent');
          if(e.message==='PRIVACY_PAUSE'){guard.set(true);return}
          if(force&&!executing){audit.turn(g,'',false,true,false,'rest');return}
          if(executing||e.clarification){queue.block(g,e.message);return}
-         live.send({realtimeInput:{text:correction+'Call the appropriate tool or researchAndFindPath. '+JSON.stringify({goal:g.instruction,completed:g.steps})}});
+         live.send({realtimeInput:{text:correction+'Call the appropriate tool. For opening sites use navigateUrl. '+JSON.stringify({goal:g.instruction,completed:g.steps})}});
        }finally{if(token===serial&&cycle===id)reset()}
      }).catch(e=>{if(valid())queue.block(g,e.message)});
    }
    function preserve(){
      clearTurn();
      clearTimeout(timer);cycle++;
-     if(speech.trim()&&voiceTurn(speech).some(p=>p.lane!=='browser')){
-       emit('osStatus','Voice interrupted. Repeat the desktop command.');
+     if(speech.trim()&&voiceTurn(speech).some(p=>p.direct||p.lane!=='browser')){
+       emit('osStatus','Voice interrupted. Repeat the command.');
      }else if(speech.trim()&&!queue.pending())queue.start(speech.trim());
      else if(policy.isUpdate(queue.pending(),speech.trim()))queue.amend(speech.trim());
      speech='';
@@ -346,7 +365,7 @@ const {action,refusal}=require('../renderer/actionIntent');
      if(content?.inputTranscription?.text){
        if(!speech){desktopReply=false;inputEpoch++}
        speech+=content.inputTranscription.text;
-       actionTurn=action(speech)||voiceTurn(speech).some(p=>p.lane!=='browser');
+       actionTurn=action(speech)||voiceTurn(speech).some(p=>p.direct||p.lane!=='browser');
        if(browser.research){
          browser.research.feed(speech);
          steering=!!browser.research.command;
@@ -377,18 +396,22 @@ const {action,refusal}=require('../renderer/actionIntent');
          return;
        }
        if(!policy.isUpdate(queue.pending(),speech.trim()))runs?.begin(speech.trim(),'user_voice',parts,settings,memory);
-       if(queue.pending()&&!policy.isUpdate(queue.pending(),speech.trim())&&(parts.some(x=>x.lane!=='browser')||action(speech.trim()))){interrupt();cycle++}
-       if(parts.some(x=>x.lane!=='browser')){
+       if(queue.pending()&&!policy.isUpdate(queue.pending(),speech.trim())&&(parts.some(x=>x.direct||x.lane!=='browser')||action(speech.trim()))){
+         const barrier=interrupt();cycle++;
+         processing=processing.then(async()=>{if(!await barrier)throw Error('Command superseded')}).catch(()=>{});
+       }
+       if(parts.some(x=>x.direct||x.lane!=='browser')){
          desktopReply=!content?.turnComplete;emit('interrupt');speech='';clearTurn();
+         const commandGeneration=generation;
          processing=processing.then(async()=>{
-           if(token!==serial||guard.locked)return;
+           if(token!==serial||guard.locked||generation!==commandGeneration)return;
            const result=await local(parts,'user_voice');
            if(token!==serial)return;
            if(!result.ok&&!result.stopped)emit('osStatus',result.error);
          runs?.finish(result.ok?'completed':'failed');
            if(msg.toolCall&&live?.ready)live.send({toolResponse:{functionResponses:msg.toolCall.functionCalls.map(({id,name})=>({id,name,response:{ok:!!result.ok,local:true,stop:true,detail:result.detail,error:result.error}}))}});
            emit('turn');
-         }).catch(()=>emit('osStatus','Desktop command failed'));
+         }).catch(()=>emit('osStatus',parts[0]?.direct?'Navigation failed':'Desktop command failed'));
          return;
        }
      }
@@ -557,12 +580,12 @@ const {action,refusal}=require('../renderer/actionIntent');
      if(op==='save'){
        stop();
        const key=data.clear?'':data.key||settings.geminiApiKey||'';
-       browser.os.allowed=!!data.desktop;
+
        if(key!==settings.geminiApiKey)order.reset();
        if(typeof data.memory==='boolean'&&data.memory!==memory.enabled())memory.pause(!data.memory);
-       const saved={docsSecret:data.clear||data.removeDocs?'':data.docsToken?safeStorage.encryptString(data.docsToken).toString('base64'):settings.docsSecret,browser:data.browser==='brave'?'brave':'electron',desktop:!!data.desktop,pvSecret:data.clear?'':data.pv?safeStorage.encryptString(data.pv).toString('base64'):settings.pvSecret,mode:data.mode,quiet:!!data.quiet,wake:!!data.wake,profile:data.profile,ollamaEndpoint:data.endpoint,ollamaModel:data.model,
+       const saved={osPermissionMode:data.desktop?permissionPolicy.normalize(data.osPermissionMode):'ask',cloudScreenshotsEnabled:data.desktop&&data.cloudVision==='always'?true:data.cloudVision==='never'?false:undefined,docsSecret:data.clear||data.removeDocs?'':data.docsToken?safeStorage.encryptString(data.docsToken).toString('base64'):settings.docsSecret,browser:data.browser==='brave'?'brave':'electron',desktop:!!data.desktop,pvSecret:data.clear?'':data.pv?safeStorage.encryptString(data.pv).toString('base64'):settings.pvSecret,mode:data.mode,quiet:!!data.quiet,wake:!!data.wake,profile:data.profile,ollamaEndpoint:data.endpoint,ollamaModel:data.model,
          secret:key?safeStorage.encryptString(key).toString('base64'):''};
-       fs.writeFileSync(file,JSON.stringify(saved));settings={...saved,geminiApiKey:key};if(!browser.backend)browser.preferBrave=saved.browser==='brave';
+       fs.writeFileSync(file,JSON.stringify(saved));settings={...saved,geminiApiKey:key};browser.os.allowed=saved.desktop;if(!browser.backend)browser.preferBrave=saved.browser==='brave';
        return publicSettings();
      }
      if(op==='googleLogin'){
@@ -571,7 +594,7 @@ const {action,refusal}=require('../renderer/actionIntent');
      if(op==='demo'){stop();await require('./demo')(queue);return}
      if(op==='open'){
        stop();await browser.perform('navigateUrl',{url:data});await browser.settle();
-       if(await browser.sensitive()){guard.set(true);return}
+       if(await browser.sensitive()){guard.set(true,'browser_sensitive');return}
        await browser.page('getPageContext');return;
      }
      if(op==='start'){if(busy||queue.inFlight)await interrupt();begin(data);return}
@@ -603,7 +626,7 @@ const {action,refusal}=require('../renderer/actionIntent');
        const handled=consume(parts[0]);if(handled)return handled;
        const origin=parts[0].origin;
        if(!policy.isUpdate(queue.pending(),data))runs?.begin(data,origin,parts,settings,memory);
-       if(parts.some(x=>x.lane!=='browser')){
+       if(parts.some(x=>x.direct||x.lane!=='browser')){
          startInput('');const result=await local(parts,origin);
          runs?.finish(result.ok?'completed':'failed');
          if(!result.ok&&!result.stopped)emit('osStatus',result.error);
@@ -626,7 +649,7 @@ const {action,refusal}=require('../renderer/actionIntent');
    }
  });
  ipcMain.on('pcm',(e,data,active)=>{
-   if(queue.pending()?.paused||browser.aiWait||win.isDestroyed()||e.sender!==win.webContents||guard.locked||!live||typeof data!=='string'||data.length>5000)return;
+   if(queue.pending()?.paused||browser.aiWait||win.isDestroyed()||e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame||guard.locked||!live||typeof data!=='string'||data.length>5000)return;
    if(active&&live.ready)reset();
    live.send({realtimeInput:{audio:{data,mimeType:'audio/pcm;rate=16000'}}});
  });

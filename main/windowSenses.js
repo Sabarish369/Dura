@@ -27,6 +27,7 @@ function create(signal,origin,request){
    const query=async timeoutMs=>{
      const s=await request({op:'tree',hwnd:bound.hwnd,timeoutMs});
      if(s.timings)scope.getStore()?.log?.append('uia_timing',s.timings);
+     if(s.window?.passwordScanComplete!==true&&s.window)stop('target_not_readable',['password_scan_incomplete']);
      if(!s.window){signals=['uia_timeout'];stop('target_not_readable',signals)}
      if(s.window.pid!==bound.pid||s.window.hwnd!==bound.hwnd)stop('wrong_target_window');
      count=s.nodes.length;
@@ -36,18 +37,18 @@ function create(signal,origin,request){
    try{
      classify(bound,[]);
      let s=await query(1500);
-     if(classification==='unknown'&&!warmed){
+     if((classification==='unknown'||require('./universalLoop').shellOnly(s.nodes))&&!warmed){
        log('warming');
        if(!spendSense(signal))stop();
        warmed=true;sensesUsed.push('warmup');
        const start=Date.now();
        try{
          while(Date.now()-start<1750){
-           await wait(250,null,{signal});
+           await wait(Date.now()-start<300?40:160,null,{signal});
            const previous=count,remaining=2000-(Date.now()-start);
            if(remaining<20)break;
            s=await query(Math.min(1500,remaining));
-           if(count===previous&&count>cfg.sparse_threshold)break;
+           if(count===previous&&count>cfg.sparse_threshold&&!require('./universalLoop').shellOnly(s.nodes))break;
          }
        }finally{warmup_ms=Date.now()-start}
      }
@@ -62,7 +63,7 @@ function create(signal,origin,request){
    if(snapshot.scan)return snapshot.scan;
    if(!spendSense(signal))stop();
    const w=snapshot.window;
-   const ctx={origin,lane:'vlm_os',window:{...w,hasPassword:false},authorized:true};
+   const ctx={origin,lane:'vlm_os',window:w,authorized:true};
    const op={op:'capture',localOnly:true,label,hwnd:w.hwnd,width:cfg.frame_max_width};
    const event={classification:snapshot.classification,signals:snapshot.signals,sensesUsed:['uia','ocr'],windowProcessName:processName(w.processName)};
    try{
@@ -78,8 +79,22 @@ function create(signal,origin,request){
      stop();
    }
  }
- function cloud(snapshot,settings){
-   if(!snapshot.scan?.clean||!cfg.vlm_fallback_enabled||(settings.cloudScreenshotsEnabled??cfg.cloud_screenshots_enabled)!==true||!settings.geminiApiKey||!spendSense(signal))stop();
+ let cloudApproved=false;
+ async function cloud(snapshot,settings){
+   if(!snapshot.scan?.clean||!cfg.vlm_fallback_enabled||!spendSense(signal))stop();
+   if(!settings.geminiApiKey)throw Object.assign(Error('Add a Gemini key for visual control.'),{reasonCode:'vision_key_missing'});
+   if(settings.cloudScreenshotsEnabled===false)throw Object.assign(Error('Cloud screenshots are disabled.'),{reasonCode:'vision_disabled'});
+   if(!cloudApproved&&!(settings.cloudScreenshotsEnabled??cfg.cloud_screenshots_enabled)){
+     signal.throwIfAborted();
+     const {response}=await require('electron').dialog.showMessageBox({
+       type:'question',message:'Use Gemini vision for this desktop task?',
+       detail:'Dura could not identify a control locally. Up to twenty screenshots of the target window may be sent to Gemini, including visible messages and personal information. Gemini also receives open app process names.',
+       buttons:['Cancel','Allow for this task'],defaultId:0,cancelId:0,signal
+     });
+     signal.throwIfAborted();
+     if(response!==1)throw Object.assign(Error('Visual control declined.'),{reasonCode:'vision_declined'});
+     cloudApproved=true;
+   }
    record({classification:snapshot.classification,signals:snapshot.signals,sensesUsed:['uia','ocr','vlm'],outcome:'fallback'});
  }
  return {read,scan,cloud};

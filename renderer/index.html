@@ -18,6 +18,9 @@
 <div id="local" hidden><label>Local endpoint<input id="endpoint" type="url"></label><label>Installed model<input id="model"></label></div>
 <label class="check"><input type="checkbox" id="memory" checked> Local memory</label>
 <label class="check"><input type="checkbox" id="desktop"> Allow desktop app and Windows controls (Beta)</label>
+<label>Desktop permissions<select id="osPermissionMode"><option value="ask">Ask before acting</option><option value="trusted">Trusted · routine controls and file moves</option><option value="full_drive">Full drive · also close apps and open files</option></select></label>
+<small id="modeHelp"></small>
+<label>Send target-window screenshots to Gemini<select id="cloudVision"><option value="ask">Ask per task</option><option value="always">Always allow · may include private messages</option><option value="never">Never</option></select></label>
 <label class="check"><input id="chime" type="checkbox" checked> Completion sound</label>
 </section><section id="audio" class="pane" hidden><div id="permissions"><button type="button" id="microphone">Microphone</button><button type="button" id="access">Desktop</button></div>
 <div id="voice">

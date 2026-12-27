@@ -13,3 +13,9 @@ preferences.json
 runlogs/
 *.ppn
 *.pv
+dist/
+os_helper/*.xml
+os_helper/*.dat
+os_helper/*.txt
+os_helper/*.json
+!os_helper/*.runtimeconfig.template.json

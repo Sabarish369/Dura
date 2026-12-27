@@ -91,7 +91,7 @@ function create({bridge,enabled,blur,run,native,telemetry,platform=process.platf
      if(platform!=='win32')throw Error('Window control requires Windows');
      const {operation}=decision.args;
      const path=require('node:path');
-     const exec=run||require('node:util').promisify(require('node:child_process').execFile);
+     const exec=run||require('./killSwitch').run;
      const file=path.join(process.env.SystemRoot||'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
      const {stdout}=await exec(file,['-NoProfile','-NonInteractive','-File',path.join(__dirname,'windowFast.ps1'),operation,String(process.pid),String(info?.window.hwnd||0)],{windowsHide:true,timeout:8000,signal}).catch(()=>{throw Error('Windows could not confirm the window change. Focus a regular desktop app and retry.')});
      if(stdout.trim()!=='OK')throw Error('Window change unconfirmed');
@@ -113,7 +113,7 @@ function create({bridge,enabled,blur,run,native,telemetry,platform=process.platf
        span?.observed();
        const width=Math.floor(box.width/2);
        const op={op:'snap',hwnd:w.hwnd,title:w.title,pid:w.pid,x:box.x+index*width,y:box.y,width,height:box.height};
-       const token=gate.issue({action:'snapWindow',hwnd:w.hwnd},{origin,goal:signal,window:{...window,hasPassword:false}},op);
+       const token=gate.issue({action:'snapWindow',hwnd:w.hwnd},{origin,goal:signal,window:window},op);
        span?.dispatch();const result=await client.request(op,signal,token);
        if(result.dispatched){count++;span?.response();span?.finish('ok')}
      }catch{span?.finish('error');signal.throwIfAborted()}

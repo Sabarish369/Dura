@@ -1,3 +1,4 @@
+const permission=require('./osPermissions');
 const {routeWithApproval,trusted}=require('./router');
 const cfg=require('../config/os_privacy.json');
 const batches=new WeakSet(),snaps=new WeakSet(),tickets=new WeakMap(),approved=new WeakSet();
@@ -5,15 +6,17 @@ const titleList=cfg.titleRegex||cfg.blockedTitleKeywords||[];
 const procList=cfg.processBlocklist||cfg.blockedProcesses||[];
 const patterns=titleList.map(p=>new RegExp(p,'i'));
 const admin="Can't control admin windows. Your turn.";
-const privileged=w=>!!(w?.secureDesktop||w?.isSecureDesktop||w?.elevated||w?.isElevated||w?.uac||w?.isUAC||w?.uipi||/^consent(?:\.exe)?$/i.test(w?.processName));
+const processes=w=>[w?.processName,w?.contentProcess].filter(Boolean).map(p=>String(p).split(/[\\/]/).pop().replace(/\.exe$/i,'').toLowerCase());
+const listed=w=>processes(w).some(p=>procList.some(x=>x.toLowerCase().replace(/\.exe$/i,'')===p)||/^(cmd|powershell|pwsh|windowsterminal|credentialuibroker|codex|dura)$/.test(p));
+const privileged=w=>!!(w?.secureDesktop||w?.isSecureDesktop||w?.elevated||w?.isElevated||w?.uac||w?.isUAC||w?.uipi||processes(w).includes('consent'));
 const pwd=w=>w?.isPassword||w?.IsPassword||w?.hasPassword||w?.hasPasswordElement||w?.containsPassword;
-const hidden=w=>procList.some(n=>n.toLowerCase()===String(w?.processName||'').split(/[\\/]/).pop().replace(/\.exe$/i,'').toLowerCase())||patterns.some(re=>re.test(String(w?.title||'')));
+const hidden=w=>listed(w)||patterns.some(re=>re.test(String(w?.title||'')));
 function isWindowCaptureAllowed(w){
  if(!w||!w.processName||typeof w.title!=='string'||privileged(w)||hidden(w))return false;
  const flag=w.displayAffinity??w.captureFlag??w.affinity;
  if(w.excludeFromCapture||w.wdaExcludeFromCapture||w[cfg.excludeCaptureFlag]||![0,'WDA_NONE'].includes(flag))return false;
  // No capture on an incomplete password scan.
- if(cfg.blockPasswordElements&&(pwd(w)||![w.hasPassword,w.hasPasswordElement,w.containsPassword,w.passwordScanComplete===true?false:null].includes(false)))return false;
+ if(cfg.blockPasswordElements&&(pwd(w)||w.passwordScanComplete!==true))return false;
  const scan=e=>!e||pwd(e)||e.children?.some(scan);
  return !(w.elements||[]).some(scan)&&!w.passwordElements?.length;
 }
@@ -21,7 +24,7 @@ function classifyWindow(win,nodes=win.nodes||win.elements||[]){
  const signals=[];
  const name=String(win.contentProcess||win.processName||'').replace(/\.exe$/i,'');
  if(win.pid===process.pid||/^Dura( Desktop)?$/i.test(name))signals.push('own_window');
- if(procList.some(x=>x.toLowerCase()===name.toLowerCase())||/^(cmd|powershell|pwsh|WindowsTerminal|CredentialUIBroker|Codex)$/i.test(name))signals.push('process_blocklist');
+ if(listed(win))signals.push('process_blocklist');
  if(/Incognito|InPrivate|Private[ -]Browsing/i.test(win.title||''))signals.push('incognito_window');
  else if(patterns.some(r=>r.test(win.title||'')))signals.push('title_pattern');
  if(win.excludeFromCapture||win.wdaExcludeFromCapture||win[cfg.excludeCaptureFlag]||[1,17].includes(win.displayAffinity))signals.push('wda_exclude_from_capture');
@@ -46,7 +49,7 @@ function check(a={},context={}){
  const category=result.ok?'allowed':decision==='fixable'?'fixable':decision==='confirm'?'confirmation':decision==='privacy_pause'?'privacy':'blocked';
  const privateDecision=!result.ok&&['privacy_pause','block','confirm'].includes(decision)&&
    (context.window||context.winInfo||reasonCode==='password_element');
- const rule=procList.some(p=>p.toLowerCase()===String(w.processName||'').replace(/\.exe$/i,'').toLowerCase())?'process_blocklist':
+ const rule=listed(w)?'process_blocklist':procList.some(p=>p.toLowerCase()===String(w.processName||'').replace(/\.exe$/i,'').toLowerCase())?'process_blocklist':
    /InPrivate|Incognito|Private[ -]Browsing/i.test(w.title||'')?'incognito_window':
    patterns.some(re=>re.test(w.title||''))?'title_pattern':w.privacyRuleId;
  const details=privateDecision&&decision!=='confirm'?d.privacy({...w,privacyRuleId:rule},reasonCode,context.location||'target'):{};
@@ -69,7 +72,8 @@ function evaluate(a={},context={}){
  const parsed=parts.length===1?parts[0]:null;
  const kind=String(a.action||a.type||'').replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase();
  const ask=()=>deny('confirm','Confirm the exact target before continuing');
- if(pwd(win)||pwd(c)||pwd(a)||c.otp||c.payment||c.adminPrompt||win.otp||win.payment||win.isOTP||win.isPayment||win.adminPrompt||parsed?.confirm||a.args?.operation==='close'||/password|2fa|otp|payment|purchase|delete|send_(message|email|mail)|install|admin_prompt|close_window|file_removal/.test(kind))return ask();
+ if(hidden(win)||win.blocked||pwd(win)||pwd(c)||pwd(a)||c.otp||c.payment||win.otp||win.payment||win.isOTP||win.isPayment)return deny('privacy_pause','Paused: your turn');
+ if(c.adminPrompt||win.adminPrompt||parsed?.confirm||a.args?.operation==='close'||/password|2fa|otp|payment|purchase|delete|send_(message|email|mail)|install|admin_prompt|close_window|file_removal/.test(kind))return ask();
  if(kind==='launch_app'&&!parsed&&!/^(calc|notepad|explorer|cmd|paint|snippingtool|settings)$/i.test(a.target||a.args?.target||''))return ask();
  if(c.sensitive||a.sensitive||c.locked||hidden(win)||/credential|financial|secret|sensitive/i.test(kind))return deny('privacy_pause','Paused: your turn');
  if(['close_tabs_batch','restore_tabs_batch'].includes(kind)&&Number.isSafeInteger(a.count)&&a.count>0)return {ok:true,decision:'allow'};
@@ -88,10 +92,12 @@ function evaluate(a={},context={}){
    if(!el||el.id!==a.id||!el.enabled)return unreadable();
    const label=[el.name,el.automationId,c.verifiedLabel].join(' ');
    if(cfg.confirm_settings.some(x=>label.toLowerCase().includes(x.toLowerCase())))return ask();
-   if(/password|one.time|otp|payment|purchase|delete|remove|send|install|admin|reset|format drive|shut down|restart|sign out|close|erase|share|publish|security|firewall|defender|account|credentials|allow access|run as|download|execute|powershell|terminal|command prompt/i.test(label))return ask();
-   if(a.action==='press'&&!/^(Esc|Home|End|PageUp|PageDown|Left|Right|Up|Down)$/.test(a.arg))return deny('block','Unsupported navigation key');
-   if(['click','type','press','scroll','focus'].includes(a.action)){
-     if(!c.authorized||!el.controlType||['Custom','Pane','Window'].includes(el.controlType)&&!el.name&&!(a.action==='click'&&c.elementResolution==='none_nonsensitive'&&c.ocrClean&&c.verifiedLabel))return unreadable();
+   if(permission.needsReview(label))return ask();
+   if(a.action==='type'&&(!a.arg||a.arg!==c.userValue||a.arg.length>512))return deny('block','Invalid text source');
+   if(a.action==='wheel'&&!['up','down'].includes(a.arg))return deny('block','Invalid wheel direction');
+   if(a.action==='press'&&!/^(Win|Alt\+Tab|Ctrl\+F|Enter|Esc|Home|End|PageUp|PageDown|Left|Right|Up|Down)$/.test(a.arg))return deny('block','Unsupported navigation key');
+   if(['click','type','press','focus','wheel'].includes(a.action)){
+     if(!c.authorized||!el.controlType||['Custom','Pane','Window'].includes(el.controlType)&&!el.name&&!(a.action==='click'&&c.elementResolution==='none_nonsensitive'&&c.ocrClean===true&&(c.verifiedLabel||c.visualPoint===true&&c.mode==='drive'&&Number.isFinite(a.x)&&Number.isFinite(a.y))))return unreadable();
      if(c.mode!=='drive'||!approved.has(c.goal))return deny('confirm','Control not available in this mode');
      return {ok:true,decision:'allow'};
    }
@@ -118,28 +124,34 @@ function issue(action,ctx,operation){
      throw Error('Launch target mismatch');
  }else if(!['act','capture','drive','snap'].includes(operation.op)||operation.op==='snap'&&action.action!=='snapWindow'||operation.op==='capture'&&action.action!=='capture'||operation.op==='drive'&&(!approved.has(ctx.goal)||operation.action!==action.action))throw Error('Operation mismatch');
  if(operation.op==='act'&&(operation.pattern!==action.action||operation.value!==action.value||operation.id!==action.id||operation.expand!==action.expand))throw Error('Action mismatch');
- if(operation.op==='drive'&&action.action==='press'&&operation.arg!==action.arg)throw Error('Key mismatch');
+ if(operation.op==='drive'&&['press','wheel','type'].includes(action.action)&&operation.arg!==action.arg)throw Error('Key mismatch');
  if(operation.op==='drive'&&ctx.element&&(operation.id!==ctx.element.id||operation.name!==ctx.element.name||operation.automationId!==ctx.element.automationId))throw Error('Target mismatch');
  if(operation.hwnd!=null&&ctx.window?.hwnd!=null&&operation.hwnd!==ctx.window.hwnd)throw Error('Window mismatch');
- const token={};tickets.set(token,{action,ctx,serialized:JSON.stringify(operation)});return token;
+ const token={};tickets.set(token,{action,ctx,expires:Date.now()+20000,serialized:JSON.stringify(operation)});return token;
 }
-function consume(token,op){
+function consume(token,op,live){
  const grant=tickets.get(token);tickets.delete(token);
- if(!grant||grant.serialized!==JSON.stringify(op)||!check(grant.action,grant.ctx).ok)throw Error('Missing desktop authorization');
+ if(!grant||grant.expires<Date.now()||grant.ctx.goal?.aborted||grant.serialized!==JSON.stringify(op))throw Error('Missing desktop authorization');
+ const prior=grant.ctx.window;
+ if(op.hwnd&&op.op!=='launchRepair'&&(!live||!prior||prior.hwnd!==live.hwnd||prior.pid!==live.pid||
+   prior.title!==live.title||prior.processName!==live.processName||live.blocked||!isWindowCaptureAllowed(live)))
+   throw Error('Window changed. Inspect again.');
+ if(!check(grant.action,live?{...grant.ctx,window:live}:grant.ctx).ok)throw Error('Missing desktop authorization');
 }
 async function requestDrive(goal){
  if(!goal||goal.aborted)return false;
  if(approved.has(goal))return true;
- // Trusted drive goals still require the element and window checks at dispatch.
+ const {response}=permission.automatic()?{response:1}:await require('electron').dialog.showMessageBox({type:'question',message:'Allow Dura to control the pointer and keyboard for this task?',buttons:['Cancel','Allow for this task'],defaultId:0,cancelId:0,signal:goal});
+ if(response!==1||goal.aborted)return false;
  approved.add(goal);goal.addEventListener('abort',()=>approved.delete(goal),{once:true});return true;
 }
 async function confirmMoves(signal,counts){
- const {response}=await require('electron').dialog.showMessageBox({message:'OS (Beta) · Downloads',detail:Object.entries(counts).map(([folder,n])=>folder+' · '+n).join('\n'),buttons:['Cancel','Move'],defaultId:0,cancelId:0});
+ const {response}=permission.automatic()?{response:1}:await require('electron').dialog.showMessageBox({message:'OS (Beta) · Downloads',detail:Object.entries(counts).map(([folder,n])=>folder+' · '+n).join('\n'),buttons:['Cancel','Move'],defaultId:0,cancelId:0});
  if(response!==1||signal.aborted)return false;
  batches.add(signal);signal.addEventListener('abort',()=>batches.delete(signal),{once:true});return true;
 }
 async function confirmSnap(signal,n){
- const {response}=await require('electron').dialog.showMessageBox({message:'OS (Beta) · Snap '+n+' windows',buttons:['Cancel','Snap'],defaultId:0,cancelId:0});
+ const {response}=permission.automatic()?{response:1}:await require('electron').dialog.showMessageBox({message:'OS (Beta) · Snap '+n+' windows',buttons:['Cancel','Snap'],defaultId:0,cancelId:0});
  if(response!==1||signal.aborted)return false;
  snaps.add(signal);signal.addEventListener('abort',()=>snaps.delete(signal),{once:true});return true;
 }

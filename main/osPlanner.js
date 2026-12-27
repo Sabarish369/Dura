@@ -34,13 +34,13 @@ function configured(settings){
 async function plan({settings,request,nodes,history,signal}){
  if(!settings.geminiApiKey)throw Error('Add a Gemini key for desktop planning');
  const models=configured(settings);
- const prompt=JSON.stringify({request,history,controls:nodes.filter(n=>n.enabled&&(n.patterns.length||n.name)).slice(0,180).map(({id,name,controlType,automationId,rect,state,enabled})=>({id,name:['Edit','Document'].includes(controlType)?'':name,controlType,automationId,rect,state,enabled}))});
+ const prompt=JSON.stringify({request,history,controls:nodes.filter(n=>n.enabled&&(n.patterns.length||n.name)).slice(0,180).map(({id,name,controlType,automationId,rect,state,enabled})=>({id,name:['Edit','Document'].includes(controlType)&&!['Search or start new chat','Search','Type a message','Document','Find'].includes(name)?'':name,controlType,automationId:['Edit','Document'].includes(controlType)?'':automationId,rect,state:['Edit','Document'].includes(controlType)?'':state,enabled}))});
  const ctrl=new AbortController();
  try{
    for(const model of models){
      if(!/^gemini:[a-zA-Z0-9._-]+$/.test(model))throw Error('Unsupported desktop model configuration');
      const start=performance.now(),usage={};try{
-     const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model.slice(7)+':streamGenerateContent?alt=sse',{method:'POST',redirect:'error',headers:{'x-goog-api-key':settings.geminiApiKey,'Content-Type':'application/json'},signal:AbortSignal.any([ctrl.signal,signal,AbortSignal.timeout(18000)]),body:JSON.stringify({systemInstruction:{parts:[{text:require('./capabilities').tier()+' '+instruction}]},contents:[{parts:[{text:prompt}]}]})});
+     const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model.slice(7)+':streamGenerateContent?alt=sse',{method:'POST',redirect:'error',headers:{'x-goog-api-key':settings.geminiApiKey,'Content-Type':'application/json'},signal:AbortSignal.any([ctrl.signal,signal,AbortSignal.timeout(18000)].filter(Boolean)),body:JSON.stringify({systemInstruction:{parts:[{text:require('./capabilities').tier()+' '+instruction}]},contents:[{parts:[{text:prompt}]}]})});
      if(!r.ok){await r.body?.cancel();if([400,404,429,503].includes(r.status)&&model!==models.at(-1))continue;throw Error('Desktop planner HTTP '+r.status)}
      for await(const line of lines(sse(r.body,usage))){const action=parse(line);if(action)return action}
      throw Error('No valid desktop action returned');

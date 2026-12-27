@@ -34,7 +34,8 @@ function summary(events,id,count){
  const paused=pauses.at(-1);
  const recovery=events.findLast(e=>e.type==='browser_error'&&e.outcome==='recovered');
  const handback=events.findLast(e=>e.status==='HANDED_BACK'&&e.reason);
- const reason=handback?'Handed back: '+handback.reason:recovery&&status==='completed'?(recovery.recovery==='reindex'?'Recovered after re-index':'Recovered after navigation settled'):paused?.privacyRuleId?context(paused)+'. '+require('./diagnostics').privacy({privacyRuleId:paused.privacyRuleId,processName:paused.windowProcessName},last).detail:
+ const privacy=events.find(e=>e.guardType==='privacy_pause'&&e.reasonCode);
+ const reason=privacy&&status!=='completed'?'Privacy pause · '+context(privacy):handback?'Handed back: '+handback.reason:recovery&&status==='completed'?(recovery.recovery==='reindex'?'Recovered after re-index':'Recovered after navigation settled'):paused?.privacyRuleId?context(paused)+'. '+require('./diagnostics').privacy({privacyRuleId:paused.privacyRuleId,processName:paused.windowProcessName},last).detail:
    issue?.stage?context(issue):last?(repeated>1?'Paused '+repeated+' times for the same reason: ':'Paused: ')+last+'. '+require('./diagnostics').advice[last]:stall?'Model narrated without taking action '+stall.streak+' turns in a row. Goal stopped at turn '+end.turns+'.':issue?'First interruption: '+(issue.guardType||issue.error||issue.toolName):'No repeated narration or tool error detected.';
  const md=s=>String(s??'').replace(/[<>]/g,x=>x==='<'?'&lt;':'&gt;').replace(/[|\`]/g,'\\$&').replace(/[\r\n]+/g,' ');
  const lines=['# Verdict','',status+' · '+md(reason),'',issue?'First progress interruption at '+issue.t+' ms.':'No recorded progress interruption.','Redactions and omissions: '+count+'. Review before sharing.','','## Timeline','','Time (ms) | Actor | Event | Outcome','---:|---|---|---'];

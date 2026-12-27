@@ -12,7 +12,7 @@
      const busy=!!engine?.sources.size||!$('settings').hidden||retrying||!!$('request').value;
      if(busy||playing)touch();
      playing=busy;
-     if(performance.now()-lastInteraction>=10000){clearIdle();collapseToCircle({reason:'goal_completed'});return}
+     if(performance.now()-lastInteraction>=60000){clearIdle();collapseToCircle({reason:'idle_minimize'});return}
      finish=setTimeout(tick,100);
    }
    tick();

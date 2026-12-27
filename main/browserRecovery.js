@@ -13,7 +13,7 @@ function classify(tool,e){
  const message=String(e?.error||e?.message||e||'');
  const match=[e?.reasonCode,e?.code,message].find(k=>typeof k==='string'&&Object.hasOwn(errors,k));
  if(match)return {...errors[match]};
- if(/privacy_pause|password|captcha|login|sign[ -]?in|2fa|verification code|one.time code|payment|permission_required|confirmation required/i.test(message))return {...errors.PRIVACY_PAUSE};
+ if(/privacy_pause|^protected field$|human verification|captcha(?: required)?|(?:login|sign[ -]?in|password|2fa|verification code|one.time code|payment) (?:required|field|needed)|permission_required|confirmation required/i.test(message))return {...errors.PRIVACY_PAUSE};
  if(e?.name==='AbortError'||/cancelled|aborted/i.test(message))return {...errors.Cancelled};
  if(/timed? ?out|waiting_for_navigation|ERR_TIMED_OUT/i.test(message)||e?.name==='TimeoutError')return {...errors.NAVIGATION_TIMEOUT};
  if(/no visible |element not found|no matching (?:control|element)|node is detached/i.test(message))return {...errors.ELEMENT_NOT_FOUND};
@@ -52,7 +52,7 @@ function install(q){
        catch(e){
          if(q.currentGoal!==g||g.controller.signal.aborted||!g.autoContinue)throw e;
          const failure=errorResult('getPageContext',e,1,'planner_context');
-         if(failure.class==='safety'){g.autoContinue=false;q.mark('PRIVACY_PAUSE');throw Error('PRIVACY_PAUSE')}
+         if(failure.class==='safety'){g.autoContinue=false;q.mark('PRIVACY_PAUSE','browser_recovery');throw Error('PRIVACY_PAUSE')}
          const s=state(g);
          if(!failure.retryable||!s.last)throw e;
          if(s.remaining<=0||s.preflightAttempted){handBack(q,g,failure.reasonCode+' after context refresh');return failure}
@@ -118,7 +118,7 @@ function install(q){
          if(kind==='aborted'||kind==='safety'){
            event({...info,outcome:kind,waitMs});
            if(g===q.currentGoal&&g.autoContinue){
-             if(kind==='safety'){g.autoContinue=false;if(g.status!=='PRIVACY_PAUSE')q.mark('PRIVACY_PAUSE')}
+             if(kind==='safety'){g.autoContinue=false;if(g.status!=='PRIVACY_PAUSE')q.mark('PRIVACY_PAUSE','browser_recovery')}
              else q.mark('CANCELLED');
            }
            return result;
@@ -140,7 +140,7 @@ function install(q){
            waitMs=Math.round(performance.now()-t);
            event({...info,outcome:'refresh_failed',waitMs});
            result=errorResult(name,refreshError,attempts,stage);
-           if(result.class==='safety'&&g===q.currentGoal){g.autoContinue=false;q.mark('PRIVACY_PAUSE')}
+           if(result.class==='safety'&&g===q.currentGoal){g.autoContinue=false;q.mark('PRIVACY_PAUSE','browser_recovery')}
            break;
          }
          waitMs=Math.round(performance.now()-t);
