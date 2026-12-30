@@ -9,7 +9,7 @@ const clean=schema.SYSTEM_INSTRUCTION.split('. ').filter(x=>!/^Dura runs Windows
 function state(opts=read()){
  const platform=opts.platform||process.platform,enabled=!!opts.desktop&&platform==='win32',vision=opts.vision??config.vlm_fallback_enabled;
  const limits=['Brightness requires WMI; external monitors may be unsupported','Drive uses verified controls and one visual action at a time','Cleanup skips tabs without reliable unsaved-input checks','Restart recovery is limited to known targets'];
- limits.push(vision?'VLM fallback: one window image on demand':'VLM fallback: off');
+ limits.push(vision?'Desktop Live: consented displays. Fallback: one window image.':'Visual fallback: off');
  if(!enabled)limits.push(platform==='win32'?'Desktop control off in Settings or paused':'Windows required');
  if(opts.missing)limits.push('Accessibility helper missing');
  return {platform,helper:opts.running?'running':'stopped',vlm_fallback_enabled:vision,modes:enabled&&!opts.missing?router.modes:[],skills:enabled?registry.map(s=>s.id):[],beta:'Windows',limits};

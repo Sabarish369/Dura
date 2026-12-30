@@ -2,6 +2,7 @@ const policy=require('./goalPolicy');
 const osTools=require('./osBridge').names;
 const list=require('./checklist');
 const docs=require('./docEdit');
+const journal=require('./docJournal');
 const {randomUUID}=require('crypto');
 // Ordinary goals run until completion, cancellation or a blocker. Docs review sets its own budget.
 const CONTINUE='Step completed. Continue the original request immediately without routine confirmation. Stop for sensitive actions or blockers. Once finished call completeGoal({ summary }).';
@@ -35,7 +36,7 @@ module.exports=class GoalQueue{
    if(this.pending()||this.inFlight)return {ok:false,error:'Finish or stop the active task first'};
    await this.tail;
    if(this.pending()||this.inFlight)return {ok:false,error:'Another command is active'};
-   const g=this.start('Desktop command');
+   const g=this.start('Desktop command',{lane:'os',total:commands.length});
    this.inFlight=true;
    let release;this.tail=new Promise(resolve=>{release=resolve});
    g.lane='os';g.origin=origin;Object.defineProperty(g,'intentText',{value:commands.map(c=>c.text).join(' then '),enumerable:false});
@@ -44,20 +45,21 @@ module.exports=class GoalQueue{
      const record=this.osStore?.begin(g,commands);
      for(const cmd of commands){
        await this.waitForResume(g);
-       const step={name:cmd.action||'UIA',status:'EXECUTING',precondition:'trusted command',postcondition:'bridge acknowledgement'};
+       const step={name:cmd.action||'UIA',label:require('./quickActions').describe(cmd).label,status:'EXECUTING',precondition:'trusted command',postcondition:'bridge acknowledgement'};
        g.steps.push(step);this.mark('EXECUTING');
        let result;
        do{
          record?.(results.length,'in_flight');
          result=await fast.dispatch(cmd,origin,g.controller.signal);
-         if(!['Paused: you took over','Paused: your turn'].includes(result.error)||cmd.lane!=='vlm_os')break;
+         if(!result.awaitingDrive||cmd.lane!=='vlm_os')break;
          require('./osGate').revoke(g.controller.signal);this.pauseGoal(true);step.status='needs_replan';this.emit('osStatus',result.error);
          await this.waitForResume(g);
        }while(true);
        this.check(g);
        record?.(results.length,result.ok?(cmd.lane==='vlm_os'&&(!cmd.mode||cmd.mode==='background')?'done':'needs_replan'):'failed');
        if(!result.ok){step.status='FAILED';this.block(g,result.error);return {...result,results}}
-       step.status='DONE';g.currentStepIndex++;g.stepCount++;
+       step.status='DONE';step.verified=result.verified===true;g.currentStepIndex++;g.stepCount++;
+       if(cmd.desktopPlan?.kind==='windows')step.windowNames=result.windowNames;
        results.push(result);this.emit('osStatus',(cmd.lane==='vlm_os'?'OS (Beta) · ':'OS · ')+result.detail);
      }
      g.autoContinue=false;this.mark('DONE');
@@ -65,9 +67,11 @@ module.exports=class GoalQueue{
    }catch(e){if(this.pending()===g)this.block(g,e.message);return {ok:false,error:e.message,results}}
    finally{this.inFlight=false;release();require('./osGate').revoke(g.controller.signal)}
  }
- start(instruction){
+ start(instruction,metadata={}){
    this.currentGoal?.controller?.abort();
    this.currentGoal={id:randomUUID(),controller:new AbortController(),revision:0,amendments:[],originalInstruction:instruction,instruction,tasks:[],sourceTabId:null,researchTabId:null,workCount:0,autoContinue:true,maxAutoSteps:Infinity,stepCount:0,idleTurns:0,failures:0,status:'RUNNING',steps:[],currentStepIndex:0,lastUrl:'',updatedAt:Date.now()};
+   this.currentGoal.lane=metadata.lane;
+   this.currentGoal.total=metadata.total;
    this.browser.activeGoal=this.currentGoal;this.mark('RUNNING');return this.currentGoal;
  }
  amend(text){
@@ -96,14 +100,37 @@ module.exports=class GoalQueue{
    const t=list.next(g);
    this.emit('taskProgress',t?{id:t.id,total:g.tasks.length,label:t.label}:null);
  }
- checkpoint(g){
-   if(!g.tasks.length)return;
-   try{this.taskStore?.save(g)}catch{this.emit('problem','Checklist active in memory. Could not save a restart checkpoint.')}
+ checkpoint(g,required=false){
+   if(!g.tasks.length&&!g.replay||g.privateMode||!this.taskStore)return;
+   try{this.taskStore.save(g)}catch(error){
+     if(required||g.docId){
+       g.checkpointFailed=true;
+       this.block(g,error.message);
+       throw error;
+     }
+     this.emit('problem','Checklist active in memory. Could not save a restart checkpoint.');
+   }
+ }
+ async restoreCheckpoint(g){
+   if(!g.reconcile)return;
+   try{
+     this.check(g);
+     await journal.reconcile(this.browser,g);
+     this.check(g);
+     this.checkpoint(g,true);
+     delete g.reconcile;
+     this.progress(g);
+     this.emit('amended',g.written?'Verified the existing row. Continuing without rewriting it.':'Resumed from the last saved step.');
+   }catch(e){
+     if(this.pending()===g)this.block(g,e.message);
+     throw e;
+   }
  }
  resume(){
    const saved=this.taskStore?.load();
-   if(saved?.pendingWrite)throw Error('A document write was interrupted. Inspect the document before starting a fresh request. No write was replayed.');
+   if(saved?.pendingWrite&&!saved.pendingWrite.expectedHash&&!saved.pendingWrite.textHash)throw Error('A document write was interrupted. Review the original document. No write was replayed.');
    if(!saved)throw Error('No saved checklist to resume.');
+   if(this.pending()||this.inFlight)throw Error('Finish the current task before resuming.');
    const b=this.browser;
    if(b.current?.privateMode)throw Error('Resume from a regular browser window.');
    const matches=(b.tabs||[]).filter(t=>{
@@ -114,7 +141,7 @@ module.exports=class GoalQueue{
    });
    const tab=matches.includes(b.current)?b.current:matches.length===1?matches[0]:null;
    if(saved.sourceUrl&&!tab)throw Error('Open the original source tab and say Resume checklist.');
-   const g=Object.assign(this.start(saved.instruction),saved,{sourceTabId:tab?.wc.id??null,researchTabId:null});
+   const g=Object.assign(this.start(saved.instruction,{lane:saved.replay?'replay':undefined}),saved,{sourceTabId:tab?.wc.id??null,researchTabId:null,reconcile:true});
    this.browser.tabRegistry?.source(g);this.progress(g);return g;
 
  }
@@ -122,7 +149,7 @@ module.exports=class GoalQueue{
  getResumeSummary(g=this.getActiveGoal()){
    if(!g)return null;
    return {updates:policy.pending(g),tableHeaders:g.tableHeaders,goal:g.instruction,sourceTabId:g.sourceTabId,researchTabId:g.researchTabId,
-     completed:g.tasks.filter(t=>t.status==='done').map(t=>({id:t.id,label:t.label})),
+     lastVerified:g.lastVerified,fields:g.fields,completed:g.tasks.filter(t=>t.status==='done').map(t=>({id:t.id,label:t.label})),
      failed:g.tasks.filter(t=>t.status==='failed').map(t=>t.id),
      nextPendingTask:list.next(g)||null,sourceWritten:!!g.written,
      sources:(!g.itemResearch&&g.steps.findLast(s=>s.publicSearchResult)?.publicSearchResult?.findings||[]).map(f=>({url:f.url,excerpt:f.excerpt?.slice(0,500)})),
@@ -156,7 +183,9 @@ module.exports=class GoalQueue{
    if(status==='DONE'&&list.next(g))status='RUNNING';
    g.status=status;g.updatedAt=Date.now();
    if(g.lane!=='os'&&this.inFlight&&g.steps.length)g.steps.at(-1).status=status;
-   this.emit('progress',{status,id:g.id,paused:!!g.paused,tool:g.steps.at(-1)?.name,completed:status==='DONE'&&!g.autoContinue,failed:g.tasks.some(t=>t.status==='failed'),step:g.currentStepIndex+(this.inFlight?1:0)});
+   const latest=g.steps.at(-1);
+   this.emit('progress',{status,id:g.id,paused:!!g.paused,tool:latest?.name,completed:status==='DONE'&&!g.autoContinue,failed:g.tasks.some(t=>t.status==='failed'),step:g.currentStepIndex+(this.inFlight&&latest?.status==='EXECUTING'?1:0),
+     lane:g.lane,total:g.total,actions:g.steps.slice(-8).map(({label,name,status,verified,windowNames})=>({label:label||name,status,verified:verified===true,windowNames}))});
    if(g.tasks.length||!g.stepCount)this.progress(['DONE','BLOCKED','CANCELLED','PRIVACY_PAUSE'].includes(status)?null:g);
  }
  check(g){
@@ -186,13 +215,14 @@ module.exports=class GoalQueue{
      const item=b.lastControls?.find(c=>c.id===args.id);
      const label=targetLabel??item?.label??'';
      if(name==='clickElement'&&/\b(pay( now)?|purchase|buy( now)?|place order|checkout|send( email| message)?|post|publish|permanently delete|delete permanently|erase forever|empty trash|delete account|delete forever|permanent deletion|confirm payment|submit payment|send now|send mail)\b/i.test(label))reason=label;
-     if((ai||/\b(send|email|post|publish)\b/i.test(g.instruction))&&/^send( message| prompt)?$/i.test(label.trim()))reason=null;
+     if(ai&&/^send( message| prompt)?$/i.test(label.trim()))reason=null;
      if(args.submit&&!ai&&/\b(pay|purchase|send mail|place order|publish)\b/i.test(label))reason=label;
+     if(!ai&&args.submit&&/\b(send|post|publish|message|email|payment|purchase|checkout|delete)\b/i.test(g.instruction))reason='Submit this action';
+     if(name==='clickElement'&&/\b(delete|remove|erase|transfer|confirm order|submit order)\b/i.test(label))reason=label;
    }
 
 
-   const permission=require('./osPermissions');
-   if(reason&&!permission.hard(reason)&&(permission.full()||permission.automatic()&&/^send(?: email| mail| message| now)?$/i.test(reason.trim())))return;
+
    if(!reason||b.testing&&b.fixtureOrigin&&b.current?.wc.getURL().startsWith(b.fixtureOrigin+'/'))return;
    if(b.testing)throw Error('Confirmation required');
    const tab=b.current,version=b.version;
@@ -203,7 +233,8 @@ module.exports=class GoalQueue{
  async step(g,{name,args={}}){
    await this.waitForResume(g);
    this.check(g);
-   if(!g.autoContinue||g.status==='DONE')throw Error('Goal stopped');
+   if(!g.autoContinue||g.status==='DONE'||g.checkpointFailed)throw Error('Goal stopped');
+   await this.restoreCheckpoint(g);
    if(name==='researchAndFindPath'&&require('./directSite')(g.instruction))throw Error('Use navigateUrl for this direct navigation request.');
    if(name==='completeGoal'){
      g.stopAttempts=(g.stopAttempts||0)+1;if(g.stopAttempts>4){this.block(g,'Completion blocked repeatedly. Review remaining actions.');throw Error('No progress')}
@@ -214,7 +245,11 @@ module.exports=class GoalQueue{
        g.stopBlocked=true;this.progress(g);
        return {done:false,blocked:true,continuation:list.prompt(g,true),checklist:list.info(g)};
      }
-     const revision=g.revision;const verified=await docs.finish(this.browser,g);this.check(g);
+     const revision=g.revision;
+     if(g.tableHash){
+       try{await journal.reconcile(this.browser,g)}catch(e){g.reconcile=true;this.block(g,e.message);throw e}
+     }
+     const verified=await docs.finish(this.browser,g);this.check(g);
      if(g.revision!==revision)return {done:false,blocked:true,continuation:this.continuation(g)};
      if(verified)args.summary=(args.summary||'')+' Verified '+verified.edits+' edits, '+verified.suggestions+' suggestions and '+verified.comments+' comments.';
      if(g.tasks.length){
@@ -226,10 +261,13 @@ module.exports=class GoalQueue{
        await this.browser.tabRegistry.sweep({goal:g,finish:true});this.check(g);
      }
      if(g.revision!==revision)return {done:false,blocked:true,continuation:this.continuation(g)};
-     if(g.tasks.length)try{this.taskStore?.clear(g)}catch{this.emit('problem','Could not clear the saved checklist')}
-     const partial=g.tasks.some(t=>t.status==='failed');
+     if(g.tasks.length||g.replay)this.taskStore?.clear(g);
+     const review=g.tasks.filter(t=>t.reviewFields?.length);
+     if(review.length)args.summary+=' Review: '+review.map(t=>t.label+' ('+t.reviewFields.join(', ')+')').join('; ');
+     const partial=review.length>0||g.tasks.some(t=>t.status==='failed');
      g.outcome=partial?'partial':'completed';
      delete g.sourceList;g.autoContinue=false;this.mark('DONE');
+     if(g.tableHash&&!g.replay&&!partial&&!g.privateMode)this.emit('workflowReady',g.goalTitle);
      if(args.summary)this.emit('answer',String(args.summary).slice(0,800));
      return {done:true,outcome:g.outcome};
    }
@@ -272,28 +310,63 @@ module.exports=class GoalQueue{
        step.detail=result.detail;
        this.emit('osStatus','Beta · OS · '+result.detail);
      }
-     else if(name==='createTaskChecklist')result=list.create(b,g,args);
+     else if(name==='createTaskChecklist'){
+       result=list.create(b,g,args);
+       if(!result.alreadyCreated&&this.reviewPlan){
+         try{await this.reviewPlan(g,args);this.check(g)}
+         catch(e){if(this.pending()===g)this.block(g,e.message);throw e}
+         result=list.full(g);
+       }
+     }
      else if(name==='updateTaskItem')result=list.update(g,args);
      else if(name==='getTaskChecklist')result=list.full(g);
      else try{
        await list.before(b,g,name,args);this.check(g);
+       if(policy.writes.has(name)&&this.taskStore&&!g.tasks.length){
+         const activeDoc=require('./docTransfer').info(b)?.id;
+         if(activeDoc&&this.taskStore.load()?.docId===activeDoc)throw Error('Resume the unfinished checklist before writing to this document.');
+       }
+       if(g.fields?.length&&policy.writes.has(name)&&!journal.tableOps.has(name))throw Error('Use a native table operation for this approved plan.');
+       if(g.fields?.length&&g.docId&&['rawType','typeText','sendKeys','typeAfterClickXY','actByRole','clickAtXY','clickElement','transferText'].includes(name)&&require('./docTransfer').info(b)?.id===g.docId)throw Error('Use the verified document tools on the pinned Doc.');
+       if(g.docId&&g.tasks.length&&name==='createGoogleDoc')throw Error('The checklist is pinned to the approved document.');
        if(policy.writes.has(name)&&g.tasks.length){
          if(g.written&&['insertTableToDoc','appendRowToDocTable','pasteStructuredToDoc','pasteIntoGoogleDoc','copyAndPasteToDoc','copyLastAiAnswerAndPasteToDoc'].includes(name))throw Error('Already written. Confirm the current item with updateTaskItem.');
          if(g.pendingWrite)throw Error('Unconfirmed write. Check the document first.');
-         g.pendingWrite={name,taskId:item?.id};this.checkpoint(g);
+         const tracked=g.docId&&this.taskStore&&!g.privateMode;
+         if(tracked&&journal.tableOps.has(name)){
+           const before=await journal.read(b,g);
+           this.check(g);
+           if(g.tableHash&&journal.hash(before.grids)!==g.tableHash)throw Error(journal.conflict);
+           g.pendingWrite=journal.prepare(g,name,args,before);
+         }else if(tracked&&name==='pasteIntoGoogleDoc'&&args.append){
+           g.pendingWrite=journal.prepare(g,name,args,await journal.read(b,g));
+         }else g.pendingWrite={name,taskId:item?.id};
+         this.check(g);
+         this.checkpoint(g,true);
        }
-       result=await b.perform(name,args,g);
+       result=g.pendingWrite?.already?{ok:true,verified:true,alreadyPasted:true,headers:g.pendingWrite.headers}:await b.perform(name,args,g);
        if(result?.ok===false||name==='researchAndFindPath'&&!result?.findings?.some(f=>result.visitedUrls?.includes(f.url)&&f.excerpt?.trim()))throw Error(result?.reason||result?.error||'No usable evidence');
        if(result?.executed===false)step.executed=false;
-       this.check(g);await list.after(b,g,name,result);
+       this.check(g);
+       if(g.pendingWrite?.expectedHash||g.pendingWrite?.textHash){
+         const snapshot=await journal.read(b,g);
+         this.check(g);
+         journal.verify(g,g.pendingWrite,snapshot);
+         this.checkpoint(g,true);
+         result={...result,verified:true};
+       }
+       await list.after(b,g,name,result);
      }catch(e){
        if(/^AI wait|PRIVACY_PAUSE|Cancelled/.test(e.message)||!step.download&&(v===b.version||!['clickElement','typeText'].includes(name)))throw e;
        result='Page changed';
      }
      if(['clickElement','typeText','navigateUrl','manageTabs','manageWindow','transferText','insertPrompt'].includes(name))await sleep(390);
      this.check(g);
-     if(name==='copyContent'&&!g.tasks.length&&result?.text)g.sourceList=result.text;
-     if(name==='createTaskChecklist'){delete g.sourceList;b.tabRegistry?.source(g)}
+     if(name==='copyContent'&&!g.tasks.length&&result?.text){
+       g.sourceList=result.text;
+       g.listSource=b.current?.wc.getTitle?.();
+     }
+     if(name==='createTaskChecklist'){delete g.sourceList;delete g.listSource;b.tabRegistry?.source(g)}
      if(name==='updateTaskItem'&&b.tabRegistry&&!result.retryRequired&&['done','failed'].includes(args.status)){
        if(args.status==='done')await b.tabRegistry.sweep({goal:g,item:args.id});
        await b.enforceTabBudget({goal:g});this.check(g);
@@ -327,7 +400,11 @@ module.exports=class GoalQueue{
        g.stopAttempts=0;g.stalls=0;g.lastError=null;
      }else if(list.next(g))g.stalls=(g.stalls||0)+1;
      if(item&&step.evidence)item.evidence=[...new Set([...(item.evidence||[]),name])];
-     if(policy.writes.has(name))delete g.pendingWrite;
+     if(policy.writes.has(name)){
+       if(g.docId&&this.taskStore&&!g.privateMode&&g.pendingWrite&&result?.verified!==true)throw Error('No verified readback. Review the document before retrying.');
+       delete g.pendingWrite;
+     }
+     if(step.evidence&&g.tasks.length)g.lastVerified={name,taskId:step.taskId};
      this.checkpoint(g);
      if(g.stalls>8){this.block(g,'Checklist stalled. Review the current item.');throw Error('No progress')}
      g.currentStepIndex++;
@@ -347,6 +424,7 @@ module.exports=class GoalQueue{
    }finally{b.websiteGrant=null;this.inFlight=false}
  }
  async plan(g,planner){
+   await this.restoreCheckpoint(g);
    while(g.autoContinue&&(list.next(g)||g.stepCount<=g.maxAutoSteps)){
      await this.waitForResume(g);await this.browser.settle();this.check(g);
      const context=await this.browser.page('getPageContext');

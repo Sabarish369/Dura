@@ -1,6 +1,6 @@
 const {spawn}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),readline=require('node:readline');
 const {now,handshake}=require('./osTelemetry');
-function client(kill,onTakeover=()=>{}){
+function client(kill,onTakeover=()=>{},helper=path.join(__dirname,'../os_helper/DuraUIA.exe')){
  let child,waiter,offset,reader,sequence=0,tail=Promise.resolve();
  function close(){
    const p=child;child=null;reader?.close();reader=null;
@@ -25,7 +25,7 @@ function client(kill,onTakeover=()=>{}){
    signal?.throwIfAborted();
    if(child?.killed)child=null;
    if(!child){
-     const file=path.join(__dirname,'../os_helper/DuraUIA.exe');
+     const file=helper;
      if(!fs.existsSync(file))throw Object.assign(Error('Helper missing'),{errno:'ENOENT'});
      const p=child=kill.track(spawn(file,[],{windowsHide:true,stdio:['pipe','pipe','ignore']}));
      const fail=err=>{if(p===child){child=null;reader?.close();reader=null;waiter?.reject(Object.assign(Error('Helper stopped'),{exitCode:typeof err==='number'?err:undefined,errno:err?.code}))}};
@@ -46,7 +46,7 @@ function client(kill,onTakeover=()=>{}){
      offset=handshake(samples.sort((a,b)=>(a.received-a.sent)-(b.received-b.sent))[0]);
    }
    signal?.throwIfAborted();
-   if(!['targets','list','tree','visible','matches','clock','point'].includes(op.op)){
+   if(!['targets','list','tree','visible','visibleBatch','matches','clock','point'].includes(op.op)){
      let live;
      if(op.hwnd&&op.op!=='launchRepair'){
        const reply=await receive(child,signal,{op:'validate',hwnd:op.hwnd});
@@ -57,6 +57,10 @@ function client(kill,onTakeover=()=>{}){
    }
    const r=await receive(child,signal,op);return {...r.result,at:offset(r.qpc)};
  }
- return {request(op,signal,token){const result=tail.then(()=>call(op,signal,token));tail=result.catch(()=>{});return result},close,get pid(){return child?.pid}};
+ function fork(){
+   const streaming=path.join(__dirname,'../os_helper-live/DuraUIA.exe');
+   return client(kill,onTakeover,fs.existsSync(streaming)?streaming:helper);
+ }
+ return {fork,request(op,signal,token){const result=tail.then(()=>call(op,signal,token));tail=result.catch(()=>{});return result},close,get pid(){return child?.pid}};
 }
 module.exports={client};

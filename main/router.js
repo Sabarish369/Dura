@@ -19,6 +19,10 @@ const browserWork=/\b(?:docs?|sheets?|forms?|chrome|firefox|brave|edge|document|
 
 function surface(text,ctx){
  const {origin}=ctx,base={origin,text},os={...base,lane:'vlm_os',mode:'drive'};
+ const controlRequest=require('./desktopControls').parse(text,ctx);
+ if(controlRequest)return {...os,controlRequest,activeWindow:!controlRequest.target,ruleId:'desktop.control.'+controlRequest.kind};
+ const plan=require('./desktopRequest').parse(text);
+ if(plan)return {...os,desktopPlan:plan,ruleId:'desktop.'+plan.kind};
  const direct=require('./directSite')(text);
  if(direct)return {...base,lane:'browser',ruleId:'browser.navigate',direct};
  const tabs=require('./tabCommands').parse(text);
@@ -38,7 +42,7 @@ function surface(text,ctx){
  if(!explicit&&!app&&!prefix&&ctx.desktop!==false&&/^(?:(?:please|can you|could you) )?(?:click|double[ -]click|press|type|scroll|select|focus|switch apps|switch windows|search (?:here|for)|find|look for|filter)\b/i.test(body)&&!/(?:online|web search|research|this page|in (?:my )?browser|website|google|on the web|look up how)/i.test(body)&&!ctx.browserFocused)
    return {...os,universal:true,activeWindow:true,ruleId:'desktop.foreground'};
  const search=lookup.test(body);
- if(!explicit&&app&&search&&!prefix&&/\b(?:in|inside|using|on|within)\b/i.test(body)&&!/(?:how to|reviews?|features?|pricing|news)\b/i.test(body))return {...os,targetApp:app,universal:true,ruleId:'desktop.search'};
+ if(!explicit&&app&&search&&!prefix&&!/^research\b/i.test(body)&&/\b(?:in|inside|using|on|within)\b/i.test(body)&&!/(?:how to|reviews?|features?|pricing|news)\b/i.test(body))return {...os,targetApp:app,universal:true,ruleId:'desktop.search'};
  const native=system.test(body);
  const topic=search&&!native&&(/\b(?:what|why|when|how|whether|news|reviews?|features?|pricing)\b/i.test(body)||
    !/\b(?:in|inside|using|on|within|via|through|open|launch|my|messages|contacts|chats|playlist)\b/i.test(body));
@@ -60,8 +64,15 @@ function surface(text,ctx){
 }
 function route(original,ctx){
  const {origin,memory}=ctx;
- const text=normalize(original);
+ const text=normalize(original.replace(/^desk(?:\s+|:\s*)/i,''));
  const base={origin,text,lane:'assistant'};
+ const shortcuts=require('./quickActions');
+ const quick=shortcuts.answer(text);
+ if(quick)return [{...base,quick,ruleId:'assistant.local'}];
+ const sequence=shortcuts.openings(text,part=>surface(part,ctx));
+ if(sequence&&ctx.desktop===false&&sequence.some(part=>part.lane==='vlm_os'))
+   return [{...base,lane:'clarify',error:'Enable desktop control in Settings before opening these apps.'}];
+ if(sequence)return sequence.map(part=>({...base,...part}));
  if(/^(?:(?:please )?remember[,: ]|forget\s|(?:what do you remember|(?:pause|resume) memory|undo memory)[?.!]?$)/i.test(original))return [{...base,text:original,memory:true}];
  if(/^(?:what can you do|what are your capabilities)(?: on (?:my|this) (?:pc|computer|desktop))?[?.!]?$/i.test(text))return [base];
  const app=original.match(/^show saved app path for ([\w -]+)[.!?]?$/i)?.[1];
@@ -71,8 +82,10 @@ function route(original,ctx){
  if(url&&/^https:\/\/docs\.google\.com\/document\/d\/[\w-]+(?:\/edit)?$/i.test(url))return [{...base,alias:name,url}];
  const skill=require('./skills').match(text,origin);
  if(skill)return [{...skill,ruleId:'skill.trigger',signalIds:[skill.skill]}];
+ if(/^(?:open it|do something|make it better|open my notes)[.!?]?$/i.test(text))
+   return [{...base,lane:'clarify',ruleId:'missing.target',reasonCode:'ambiguous_surface',error:'Which app or item should I use?'}];
  const one=surface(text,ctx);
- if(one.direct||one.universal||/\b(?:send|type|dictate)\b.*\b(?:saying|that says|message|text)\b/i.test(text)||one.tabs||one.native||one.snap||/["“”]|[a-z]:\\|^(?:type|paste|write|say|translate|summarize|tell me|guide|dry[ _-]?run|background)\b/i.test(text))return [one];
+ if(one.controlRequest||one.desktopPlan||one.direct||one.universal&&!/^(?:research|look up|compare|find sources)\b/i.test(text)||/\b(?:send|type|dictate)\b.*\b(?:saying|that says|message|text)\b/i.test(text)||one.tabs||one.native||one.snap||/["“”]|[a-z]:\\|^(?:type|paste|write|say|translate|summarize|tell me|guide|dry[ _-]?run|background)\b/i.test(text))return [one];
  const chunks=text.split(/(?:,\s*(?:and |then )?|\s+(?:and then|then|and)\s+)(?=(?:put|paste|write|save|copy|open|launch|search|look up|research|turn|set|mute|lower|raise|close|create|send|start|add|switch|show)\b)/i);
  if(chunks.length===1)return [one];
  const parts=chunks.map(t=>surface(t.trim(),ctx));
@@ -107,6 +120,7 @@ async function execute(parts,origin,{queue,browser,valid,harness}){
      results.push(result);
    }else{
      const from=i++;
+     while(i<parts.length&&parts[i].lane==='vlm_os')i++;
      const result=await queue.runFast(parts.slice(from,i),origin,harness);
      if(!result.ok)return {...result,results:[...results,...(result.results||[])]};
      results.push(...result.results);

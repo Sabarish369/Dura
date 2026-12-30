@@ -34,7 +34,7 @@ $('access').onclick=async()=>{
  else note('Enable desktop control above, then save settings.');
 };
 function bounds(){
-  api.bounds(($('runPreview').open?['runPreview']:['pill','settings','activity','osLine']).filter(id=>!$(id).hidden).map(id=>$(id).getBoundingClientRect().toJSON()));
+  api.bounds(($('runPreview').open?['runPreview']:['pill','settings','setup','workflowPanel','activity','osLine','desktopShare','commandPanel','routeHint','strip']).filter(id=>!$(id).hidden).map(id=>$(id).getBoundingClientRect().toJSON()));
 }
 new ResizeObserver(bounds).observe(document.querySelector('main'));
 new ResizeObserver(bounds).observe($('pill'));
@@ -116,8 +116,9 @@ function collapseToCircle({reason}={}){
  if(!['goal_completed','idle_minimize','user_stop','fatal_error'].includes(reason))return false;
  if(reason!=='user_stop'&&activeGoal)return false;
  if(reason==='fatal_error'&&(!fatalAt||Date.now()-fatalAt<4000))return false;
+ window.closeCommands?.(reason==='user_stop');
  if(reason!=='user_stop'){
-   if(!$('settings').hidden||window.locked||$('request').value)return false;
+   if(!$('settings').hidden||!$('workflowPanel').hidden||!$('setup').hidden||window.locked||$('request').value)return false;
    minimized=true;engine?.setMuted(true);
    $('pill').classList.remove('open');$('strip').hidden=true;
    $('telemetry').setAttribute('aria-pressed','false');bounds();
@@ -127,7 +128,7 @@ function collapseToCircle({reason}={}){
  clearTimeout(fatalTimer);fatalAt=0;activeGoal=false;
  sessionStorage.removeItem('duraMuted');
  micMuted=false;
- window.resetMotion?.();release();api.call('stop');$('settings').hidden=true;$('pill').classList.remove('open');$('strip').hidden=true;
+ window.hideFlow?.();window.resetMotion?.();release();api.call('stop');$('settings').hidden=true;$('pill').classList.remove('open');$('strip').hidden=true;
  $('request').value='';$('key').value='';note('');
  state('IDLE');$('telemetry').setAttribute('aria-pressed','false');arm();return true;
 }
@@ -208,6 +209,8 @@ function modes(){
  $('help').textContent=({live:'Live sends audio and requested page context to Google. Local phrase matches can start Live accidentally.',rest:'Tap Talk, then Send. Google receives your recorded turn and requested page context. No Live connection.',ollama:'Use a running local Ollama server with the model installed.'})[$('mode').value];
 }
 function settings(){
+ window.hideFlow?.();
+ window.closeCommands?.();
  window.refreshRunLog?.();
  window.openGeneral?.();
  if(activeGoal)return note('Finish or stop the current task before changing settings');
@@ -253,6 +256,7 @@ $('settings').onsubmit=async e=>{
 };
 $('orb').onclick=()=>{if(minimized){expand();return}if(engine?.sources.size)engine.stopPlayback();else if(!$('settings').hidden)close();else if(f.state==='IDLE')start();else close()};
 $('end').onclick=()=>close();
+$('stopSharing').onclick=()=>close();
 $('mute').onclick=()=>{if(activeGoal)return note('Change interruption mode between tasks');quiet=!quiet;start()};
 $('telemetry').onclick=()=>{if(!$('settings').hidden){note('Close Settings to view telemetry');return}$('strip').hidden=!$('strip').hidden;$('telemetry').setAttribute('aria-pressed',!$('strip').hidden)};
 let submitted=0;
@@ -261,22 +265,46 @@ $('request').onkeydown=async e=>{
  if(e.key!=='Enter'||!text||window.locked||e.isComposing)return;
 
  if(!$('settings').hidden)return note('Save or close settings first');
- e.target.value='';engine?.stopPlayback();
+ window.closeCommands?.();e.target.value='';engine?.stopPlayback();
  const id=epoch;
  $('status').textContent='Thinking';
  const turn=++submitted;const result=await api.call('text',text);
  if(id!==epoch||turn!==submitted||result?.stopped)return;
- if(result?.error){if(!e.target.value)e.target.value=text;note(result.error==='ACCESSIBILITY_PERMISSION_REQUIRED'?'Enable desktop control in Settings':result.error);state('ERROR');state('LISTENING')}
+ if(result?.error){if(!result.clarify&&!e.target.value)e.target.value=text;note(result.error==='ACCESSIBILITY_PERMISSION_REQUIRED'?'Enable desktop control in Settings':result.error);state('ERROR');state('LISTENING')}
 };
-window.onkeyup=e=>{if(e.key==='Escape'&&!window.locked&&$('status').textContent!=='Stopped')close()};
+window.onkeyup=e=>{
+ if(e.key!=='Escape'||window.locked||$('status').textContent==='Stopped')return;
+ if(window.flowEscape?.())return;
+ if(!window.consumeCommandEscape?.())close();
+};
 api.on((name,v)=>{
  if(name==='shortcuts'){shortcutLabel=v;$('orb').setAttribute('aria-label','Start or interrupt Dura · '+v);if(prefs)wakeLabel();return}
  if(name==='privacy'){
+   if(v)window.hideFlow?.();
    window.locked=v;
    document.body.classList.toggle('private',v);if(v){close(true);note('Private step · Complete it yourself, then return',2000)}else{note('');state('IDLE');arm()}
    return;
  }
  if(window.locked)return;
+ if(window.flowEvent?.(name,v))return;
+ if(name==='desktopSharing'){
+   const indicator=$('desktopShare');
+   const openingShare=indicator.hidden&&v;
+   indicator.hidden=!v;
+   if(v){
+     const phase={connecting:'Connecting',retrying:'Retrying',capture:'Capturing'}[v.stage];
+     const count=v.frames===1?'1 frame sent':v.frames+' frames sent';
+     $('sharingLabel').textContent=v.name+' · '+(phase||((v.control?'Control':'Watching')+' · '+count));
+     if(openingShare){
+       if(!engine&&prefs)void start({live:true});
+       expand();
+     }
+   }else{
+     $('sharingLabel').textContent='';
+     release();state('IDLE');state('LISTENING');$('status').textContent='Stopped';
+   }
+   bounds();return;
+ }
  if(name==='amended')note('Plan updated · '+v,5000);
  if(name==='stopped'&&(v.uncertain||v.committed))note('Stopped · '+v.committed+' actions finished'+(v.uncertain?' · Check the last action before retrying':''),5500);
  if(name==='progress'){
@@ -393,16 +421,16 @@ api.call('settings').then(async s=>{prefs=s;wakeLabel();checkMic();quiet=s.quiet
    if(session.live)await start(session);
    else{expand();state('LISTENING');usingRest=session.mode==='rest';$('talk').hidden=!usingRest;$('status').textContent='Working…'}
    window.restoreMotion?.(session);if(session.task&&!window.restoreMotion){$('activity').hidden=false;$('taskLine').textContent='Task '+session.task.id+'/'+session.total+' · '+session.task.label;$('taskLine').hidden=false}
- }else if(!window.locked&&s.mode!=='ollama'&&!s.hasKey)settings();else arm()});
+ }else if(!window.locked&&s.mode!=='ollama'&&!s.hasKey)window.showSetup();else arm()});
 
 function permissionHelp(){
  const disabled=!$('desktop').checked;
  $('osPermissionMode').disabled=$('cloudVision').disabled=disabled;
  $('modeHelp').textContent=disabled?'Enable desktop controls above.':({
    ask:'Ask before pointer control, file moves and window snapping.',
-   trusted:'Allow clicks, typing, sending messages, snapping windows and organizing downloads across tasks.',
-   full_drive:'Also allow closing windows, deleting items, posting and opening downloaded documents without asking.'
- })[$('osPermissionMode').value]+' Stop with Ctrl+Alt+Shift+D.';
+   trusted:'Allow routine clicks, typing and snapping windows. Dura asks before sending messages or moving files.',
+   full_drive:'Also allow opening supported downloads. Dura asks before sensitive or destructive actions.'
+ })[$('osPermissionMode').value]+' Stop with F12 or Ctrl+Alt+Shift+D.';
 }
 $('desktop').addEventListener('change',permissionHelp);
 $('osPermissionMode').addEventListener('change',permissionHelp);

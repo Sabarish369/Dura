@@ -32,7 +32,10 @@ async function visualAction({cmd,snapshot,origin,signal,request,intent,text}){
    await request(op,gate.issue(a,ctx,op));return (await request({op:'matches',hwnd:window.hwnd,id:n.id,value:intent.value})).matches;
  }
  if(!['press','focus'].includes(cmd.action))throw Error('No actionable navigation hint');
- if(cmd.action==='press'&&!text.toLowerCase().includes(cmd.arg.toLowerCase())&&!['PageDown','PageUp'].includes(cmd.arg))throw Error('Unrequested key');
+ if(cmd.action==='press'){
+   if(!text.toLowerCase().includes(cmd.arg.toLowerCase())&&!['PageDown','PageUp'].includes(cmd.arg))throw Error('Unrequested key');
+   return require('./universalLoop').input({cmd,snapshot,origin,signal,request,text});
+ }
  const n={id:window.hwnd,name:window.processName,automationId:'',controlType:'Window',enabled:true};
  const ctx={origin,lane:'vlm_os',mode:'drive',goal:signal,window:window,element:n,authorized:true};
  if(!await gate.requestDrive(signal))throw Error('Stopped');

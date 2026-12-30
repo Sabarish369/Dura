@@ -57,7 +57,7 @@ function check(a={},context={}){
  if(trace&&privateDecision)Object.assign(trace,details);
  if(trace){
    trace.gateDecision=decision;trace.category=category;trace.reasonCode=reasonCode;
-   if(context.window)trace.windowProcessName=d.processName(context.window.processName);
+   if(context.window)trace.windowProcessName=d.processName(context.window.contentProcess||context.window.processName);
    trace.flaggedSensitive||=!result.ok;trace.isPassword||=!!context.element?.isPassword;
  }
  return {...result,...details,decision,category,reasonCode};
@@ -114,6 +114,21 @@ function evaluate(a={},context={}){
  if(!parsed||!parsed.native||parsed.error||parsed.action!==a.action)return deny('privacy_pause','Paused: your turn');
  return {ok:true,decision:'allow',action:parsed.action,args:parsed.args};
 }
+const monitorGrants=new WeakSet();
+function authorizeDesktop(signal,origin){
+ if(!trusted(origin)||!signal||signal.aborted)throw Error('Desktop consent required');
+ monitorGrants.add(signal);
+ signal.addEventListener('abort',()=>monitorGrants.delete(signal),{once:true});
+}
+function desktopTicket(signal,op){
+ if(!monitorGrants.has(signal)||signal.aborted||!['desktopFrame','desktopPoint','desktopInvoke','desktopKey'].includes(op.op))throw Error('Desktop consent required');
+ if(op.op==='desktopKey'&&(!op.target||!Number.isInteger(op.pid)||!['Win','Win+D','Alt+Tab'].includes(op.arg)||op.action!=='press'||!approved.has(signal)))throw Error('Desktop shortcut not authorized');
+ if(['desktopPoint','desktopInvoke'].includes(op.op)&&(!Number.isInteger(op.x)||!Number.isInteger(op.y)||!op.target||!Number.isInteger(op.pid)))throw Error('Invalid desktop point');
+ if(op.op==='desktopInvoke'&&(!op.id||!op.name||permission.needsReview(op.name+' '+op.automationId)||cfg.confirm_settings.some(s=>op.name.toLowerCase().includes(s.toLowerCase()))))throw Error('This desktop action requires a separate command');
+ const token={};
+ tickets.set(token,{desktop:true,ctx:{goal:signal},expires:Date.now()+20000,serialized:JSON.stringify(op)});
+ return token;
+}
 function issue(action,ctx,operation){
  const verdict=check(action,ctx);if(!verdict.ok)throw Object.assign(Error(verdict.error),{reasonCode:verdict.reasonCode});
  if(operation.op==='launchRepair'){
@@ -123,8 +138,11 @@ function issue(action,ctx,operation){
       (operation.repair!=='tray'&&(!ctx.window?.policyChecked||ctx.window.pid!==operation.pid||ctx.window.contentPid!==operation.contentPid||ctx.window.hwnd!==operation.hwnd)))
      throw Error('Launch target mismatch');
  }else if(!['act','capture','drive','snap'].includes(operation.op)||operation.op==='snap'&&action.action!=='snapWindow'||operation.op==='capture'&&action.action!=='capture'||operation.op==='drive'&&(!approved.has(ctx.goal)||operation.action!==action.action))throw Error('Operation mismatch');
+ if(operation.op==='act'&&operation.pinned&&(!ctx.pinned||operation.requireVisible!==true||!['Select','Invoke','Toggle','ExpandCollapse','SetValue'].includes(operation.pattern)||operation.pattern==='SetValue'&&(!operation.verifyText||ctx.element?.controlType!=='Edit'||operation.value!==ctx.userValue)))throw Error('Pinned control mismatch');
  if(operation.op==='act'&&(operation.pattern!==action.action||operation.value!==action.value||operation.id!==action.id||operation.expand!==action.expand))throw Error('Action mismatch');
+ if(operation.op==='drive'&&operation.rightClick&&(!ctx.rightClick||action.action!=='click'||operation.doubleClick))throw Error('Secondary click mismatch');
  if(operation.op==='drive'&&['press','wheel','type'].includes(action.action)&&operation.arg!==action.arg)throw Error('Key mismatch');
+ if(operation.op==='drive'&&['type','press'].includes(operation.action)&&(!operation.focusId||operation.focusId!==ctx.focusId||ctx.element?.id!==ctx.focusId||!ctx.element?.focused))throw Error('Focused control mismatch');
  if(operation.op==='drive'&&ctx.element&&(operation.id!==ctx.element.id||operation.name!==ctx.element.name||operation.automationId!==ctx.element.automationId))throw Error('Target mismatch');
  if(operation.hwnd!=null&&ctx.window?.hwnd!=null&&operation.hwnd!==ctx.window.hwnd)throw Error('Window mismatch');
  const token={};tickets.set(token,{action,ctx,expires:Date.now()+20000,serialized:JSON.stringify(operation)});return token;
@@ -132,6 +150,10 @@ function issue(action,ctx,operation){
 function consume(token,op,live){
  const grant=tickets.get(token);tickets.delete(token);
  if(!grant||grant.expires<Date.now()||grant.ctx.goal?.aborted||grant.serialized!==JSON.stringify(op))throw Error('Missing desktop authorization');
+ if(grant.desktop){
+   if(!monitorGrants.has(grant.ctx.goal))throw Error('Desktop consent required');
+   return;
+ }
  const prior=grant.ctx.window;
  if(op.hwnd&&op.op!=='launchRepair'&&(!live||!prior||prior.hwnd!==live.hwnd||prior.pid!==live.pid||
    prior.title!==live.title||prior.processName!==live.processName||live.blocked||!isWindowCaptureAllowed(live)))
@@ -141,19 +163,21 @@ function consume(token,op,live){
 async function requestDrive(goal){
  if(!goal||goal.aborted)return false;
  if(approved.has(goal))return true;
- const {response}=permission.automatic()?{response:1}:await require('electron').dialog.showMessageBox({type:'question',message:'Allow Dura to control the pointer and keyboard for this task?',buttons:['Cancel','Allow for this task'],defaultId:0,cancelId:0,signal:goal});
+ const desk=require('./duraDeskClient');
+ if(!permission.automatic()&&desk.active())await desk.confirm({message:'Allow Dura to control the pointer and keyboard for this task?',button:'Allow for this task'});
+ const {response}=permission.automatic()||desk.active()?{response:1}:await require('electron').dialog.showMessageBox({type:'question',message:'Allow Dura to control the pointer and keyboard for this task?',buttons:['Cancel','Allow for this task'],defaultId:0,cancelId:0,signal:goal});
  if(response!==1||goal.aborted)return false;
  approved.add(goal);goal.addEventListener('abort',()=>approved.delete(goal),{once:true});return true;
 }
 async function confirmMoves(signal,counts){
- const {response}=permission.automatic()?{response:1}:await require('electron').dialog.showMessageBox({message:'OS (Beta) · Downloads',detail:Object.entries(counts).map(([folder,n])=>folder+' · '+n).join('\n'),buttons:['Cancel','Move'],defaultId:0,cancelId:0});
+ const {response}=await require('./duraDeskClient').withDialog(()=>require('electron').dialog.showMessageBox({signal,message:'OS (Beta) · Downloads',detail:Object.entries(counts).map(([folder,n])=>folder+' · '+n).join('\n'),buttons:['Cancel','Move'],defaultId:0,cancelId:0}));
  if(response!==1||signal.aborted)return false;
  batches.add(signal);signal.addEventListener('abort',()=>batches.delete(signal),{once:true});return true;
 }
 async function confirmSnap(signal,n){
- const {response}=permission.automatic()?{response:1}:await require('electron').dialog.showMessageBox({message:'OS (Beta) · Snap '+n+' windows',buttons:['Cancel','Snap'],defaultId:0,cancelId:0});
+ const {response}=permission.automatic()?{response:1}:await require('./duraDeskClient').withDialog(()=>require('electron').dialog.showMessageBox({signal,message:'OS (Beta) · Snap '+n+' windows',buttons:['Cancel','Snap'],defaultId:0,cancelId:0}));
  if(response!==1||signal.aborted)return false;
  snaps.add(signal);signal.addEventListener('abort',()=>snaps.delete(signal),{once:true});return true;
 }
 function revoke(signal){approved.delete(signal);snaps.delete(signal);batches.delete(signal)}
-module.exports={classifyWindow,describe:()=>({block:admin,confirm:cfg.confirm_settings.join(", ")+", payments and sensitive changes",privacy_pause:"Password, OTP, protected windows and private input"}),revoke,confirmMoves,confirmSnap,requestDrive,issue,consume,check,isWindowCaptureAllowed,admin};
+module.exports={authorizeDesktop,desktopTicket,releaseDesktop:signal=>monitorGrants.delete(signal),classifyWindow,describe:()=>({block:admin,confirm:cfg.confirm_settings.join(", ")+", payments and sensitive changes",privacy_pause:"Password, OTP, protected windows and private input"}),revoke,confirmMoves,confirmSnap,requestDrive,issue,consume,check,isWindowCaptureAllowed,admin};

@@ -38,23 +38,69 @@ partial class Program {
    return Read(AutomationElement.FromPoint(new System.Windows.Point(x,y)));
  }
  static IDirect3DDevice sharedDevice;
- static object Capture(IntPtr h,Window w,int max,System.Text.Json.JsonElement q){
+ // One dedicated helper process owns one live window. The pool stays open
+ // between samples. No background callback can transmit or store an image.
+ sealed class WindowFeed : IDisposable {
+   public readonly Window Target;
+   public readonly Box Bounds;
+   readonly Direct3D11CaptureFramePool pool;
+   readonly GraphicsCaptureSession session;
+   readonly SemaphoreSlim arrival=new(0);
+   public WindowFeed(Window target,Box bounds,GraphicsCaptureItem item,IDirect3DDevice device){
+     Target=target;Bounds=bounds;
+     pool=Direct3D11CaptureFramePool.CreateFreeThreaded(device,DirectXPixelFormat.B8G8R8A8UIntNormalized,2,item.Size);
+     try{
+       session=pool.CreateCaptureSession(item);
+       session.IsCursorCaptureEnabled=false;
+       pool.FrameArrived+=Arrived;
+       session.StartCapture();
+     }catch{Dispose();throw;}
+   }
+   void Arrived(Direct3D11CaptureFramePool sender,object args){
+     if(arrival.CurrentCount==0)arrival.Release();
+   }
+   public Direct3D11CaptureFrame Next(bool first){
+     var frame=pool.TryGetNextFrame();
+     if(frame==null){
+       arrival.Wait(first?2000:80);
+       frame=pool.TryGetNextFrame();
+     }
+     // Drop queued frames so a busy app is sampled at its latest state.
+     for(int i=0;i<2&&frame!=null;i++){
+       var next=pool.TryGetNextFrame();
+       if(next==null)break;
+       frame.Dispose();frame=next;
+     }
+     return frame;
+   }
+   public void Dispose(){
+     pool.FrameArrived-=Arrived;
+     session?.Dispose();
+     pool.Dispose();
+   }
+ }
+ static WindowFeed feed;
+ static GraphicsCaptureItem CaptureItem(IntPtr h){
    if(!GraphicsCaptureSession.IsSupported())throw new InvalidOperationException("Windows Graphics Capture unavailable");
-   var device=sharedDevice??=Device();
    var id=new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
    var raw=GraphicsCaptureItem.As<IItem>().CreateForWindow(h,ref id);
    GraphicsCaptureItem item;
    try{item=GraphicsCaptureItem.FromAbi(raw);}finally{Marshal.Release(raw);}
-   using var pool=Direct3D11CaptureFramePool.CreateFreeThreaded(device,DirectXPixelFormat.B8G8R8A8UIntNormalized,1,item.Size);
-   using var session=pool.CreateCaptureSession(item);
-   session.IsCursorCaptureEnabled=false;
+   return item;
+ }
+ static object Capture(IntPtr h,Window w,int max,System.Text.Json.JsonElement q){
    var b=CheckFrame(h,w);
-   var arrived=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-   pool.FrameArrived+=(sender,args)=>arrived.TrySetResult(true);
-   session.StartCapture();
-   if(!arrived.Task.Wait(2000))throw new InvalidOperationException("Window capture timed out");
-   using var frame=pool.TryGetNextFrame()??throw new InvalidOperationException("Window capture unavailable");
-   session.Dispose();
+   var streaming=q.TryGetProperty("stream",out var flag)&&flag.ValueKind==System.Text.Json.JsonValueKind.True;
+   if(feed!=null&&(feed.Target.hwnd!=w.hwnd||feed.Target.pid!=w.pid||feed.Target.title!=w.title||!feed.Bounds.Equals(b)))
+     throw new GuardStop("wrong_target_window");
+   bool first=!streaming||feed==null;
+   using var single=streaming?null:new WindowFeed(w,b,CaptureItem(h),sharedDevice??=Device());
+   if(streaming&&first)feed=new WindowFeed(w,b,CaptureItem(h),sharedDevice??=Device());
+   using var frame=(single??feed).Next(first);
+   if(frame==null){
+     if(streaming&&!first)return new {idle=true};
+     throw new InvalidOperationException("Window capture timed out");
+   }
    var width=b.right-b.left;var height=b.bottom-b.top;
    if(width<=0||height<=0||!CheckFrame(h,w).Equals(b)||width!=frame.ContentSize.Width||height!=frame.ContentSize.Height)throw new InvalidOperationException("Window bounds changed");
    using var bitmap=SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface).AsTask().GetAwaiter().GetResult();
@@ -66,12 +112,19 @@ partial class Program {
    using var stream=new InMemoryRandomAccessStream();
    var encoder=BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId,stream).AsTask().GetAwaiter().GetResult();
    encoder.SetSoftwareBitmap(bitmap);
-   encoder.BitmapTransform.ScaledWidth=(uint)Math.Min(width,Math.Clamp(max,1,1024));
-   encoder.BitmapTransform.ScaledHeight=(uint)Math.Max(1,Math.Round(height*(double)encoder.BitmapTransform.ScaledWidth/width));
+   if(q.TryGetProperty("crop",out var crop)){
+     int x=crop.GetProperty("x").GetInt32(),y=crop.GetProperty("y").GetInt32();
+     int cw=crop.GetProperty("width").GetInt32(),ch=crop.GetProperty("height").GetInt32();
+     if(x<0||y<0||cw<1||ch<1||cw>480||ch>360||x>width-cw||y>height-ch)throw new InvalidOperationException("Invalid crop");
+     encoder.BitmapTransform.Bounds=new BitmapBounds{X=(uint)x,Y=(uint)y,Width=(uint)cw,Height=(uint)ch};
+   }else{
+     encoder.BitmapTransform.ScaledWidth=(uint)Math.Min(width,Math.Clamp(max,1,1024));
+     encoder.BitmapTransform.ScaledHeight=(uint)Math.Max(1,Math.Round(height*(double)encoder.BitmapTransform.ScaledWidth/width));
+   }
    encoder.FlushAsync().AsTask().GetAwaiter().GetResult();
    using var reader=new DataReader(stream.GetInputStreamAt(0));
    var bytes=new byte[(int)stream.Size];reader.LoadAsync((uint)bytes.Length).AsTask().GetAwaiter().GetResult();reader.ReadBytes(bytes);
    if(!CheckFrame(h,w).Equals(b))throw new InvalidOperationException("Paused: your turn");
-   return new {clean=true,image=bytes,rect=new{x=b.left,y=b.top,width,height,space="physical"}};
+   return new {clean=true,image=bytes,streaming,first,rect=new{x=b.left,y=b.top,width,height,space="physical"}};
  }
 }

@@ -66,7 +66,9 @@ function bridge({enabled,platform=process.platform,run=nativeRun,desktop=shell,f
      }
      case 'openWindowsSetting':{
        const page=args.page??'default';
-       await desktop.openExternal('ms-settings:'+pick(pages,page));
+       const uri='ms-settings:'+pick(pages,page);
+       if(require('./duraDeskClient').active())await require('./duraDeskClient').launch(uri);
+       else await desktop.openExternal(uri);
        detail='Settings'+(page==='default'?'':' · '+page);break;
      }
      case 'launchApp':{
@@ -82,7 +84,7 @@ function bridge({enabled,platform=process.platform,run=nativeRun,desktop=shell,f
        }
        if(!enabled())throw Error('ACCESSIBILITY_PERMISSION_REQUIRED');
        signal?.throwIfAborted();
-       const error=await desktop.openPath(file);
+       const error=require('./duraDeskClient').active()?await require('./duraDeskClient').launch(file).then(()=>null):await desktop.openPath(file);
        if(error)throw Error('Windows could not open '+path.basename(file));
        detail='Opened '+path.basename(file);break;
      }

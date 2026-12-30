@@ -8,7 +8,7 @@ function stop(reasonCode='target_not_readable',signals=[]){
 function create(signal,origin,request){
  let warmed=false;
  const record=data=>scope.getStore()?.log?.append('window_senses',data);
- async function read(bound){
+ async function read(bound,{immediate=false}={}){
    const sensesUsed=['uia'];
    let warmup_ms=0,classification,signals=[],count=0;
    const log=outcome=>record({windowProcessName:processName(bound.contentProcess||bound.processName),classification,signals,sensesUsed,warmup_ms,count,outcome});
@@ -37,7 +37,7 @@ function create(signal,origin,request){
    try{
      classify(bound,[]);
      let s=await query(1500);
-     if((classification==='unknown'||require('./universalLoop').shellOnly(s.nodes))&&!warmed){
+     if(!immediate&&(classification==='unknown'||require('./universalLoop').shellOnly(s.nodes))&&!warmed){
        log('warming');
        if(!spendSense(signal))stop();
        warmed=true;sensesUsed.push('warmup');
@@ -65,7 +65,7 @@ function create(signal,origin,request){
    const w=snapshot.window;
    const ctx={origin,lane:'vlm_os',window:w,authorized:true};
    const op={op:'capture',localOnly:true,label,hwnd:w.hwnd,width:cfg.frame_max_width};
-   const event={classification:snapshot.classification,signals:snapshot.signals,sensesUsed:['uia','ocr'],windowProcessName:processName(w.processName)};
+   const event={classification:snapshot.classification,signals:snapshot.signals,sensesUsed:['uia','ocr'],windowProcessName:processName(w.contentProcess||w.processName)};
    try{
      const r=await request(op,gate.issue({action:'capture'},ctx,op));
      if(!r.clean)stop();
@@ -86,11 +86,11 @@ function create(signal,origin,request){
    if(settings.cloudScreenshotsEnabled===false)throw Object.assign(Error('Cloud screenshots are disabled.'),{reasonCode:'vision_disabled'});
    if(!cloudApproved&&!(settings.cloudScreenshotsEnabled??cfg.cloud_screenshots_enabled)){
      signal.throwIfAborted();
-     const {response}=await require('electron').dialog.showMessageBox({
+     const {response}=await require('./duraDeskClient').withDialog(()=>require('electron').dialog.showMessageBox({
        type:'question',message:'Use Gemini vision for this desktop task?',
        detail:'Dura could not identify a control locally. Up to twenty screenshots of the target window may be sent to Gemini, including visible messages and personal information. Gemini also receives open app process names.',
        buttons:['Cancel','Allow for this task'],defaultId:0,cancelId:0,signal
-     });
+     }));
      signal.throwIfAborted();
      if(response!==1)throw Object.assign(Error('Visual control declined.'),{reasonCode:'vision_declined'});
      cloudApproved=true;

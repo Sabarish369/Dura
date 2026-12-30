@@ -39,6 +39,41 @@ function overlay(){
      b.setBounds(bounds);b.showInactive();timer=setTimeout(clear,10000);
    }catch(e){if(b===win)clear();throw e}
  }
- return {show,clear};
+ async function numbers(nodes,bounds,signal){
+   clear();
+   signal.throwIfAborted();
+   const dip=(x,y)=>screen.screenToDipPoint({x:Math.round(x),y:Math.round(y)});
+   const p=dip(bounds.x,bounds.y),end=dip(bounds.x+bounds.width,bounds.y+bounds.height);
+   const width=end.x-p.x,height=end.y-p.y;
+   if(width<=0||height<=0)throw Error('Invalid window bounds.');
+   const marks=[],entries=[];
+   for(const node of nodes){
+     const [x,y,w,h]=node.rect;
+     const center=dip(x+w/2,y+h/2);
+     const left=Math.round(center.x-p.x-14),top=Math.round(center.y-p.y-14);
+     if(left<0||top<0||left+28>width||top+28>height||marks.some(m=>Math.abs(left-m.left)<30&&Math.abs(top-m.top)<30))continue;
+     marks.push({left,top});entries.push(node);
+     if(entries.length===48)break;
+   }
+   if(!entries.length)return [];
+   const overlay=win=new BrowserWindow({x:p.x,y:p.y,width,height,transparent:true,frame:false,show:false,
+     enableLargerThanScreen:true,focusable:false,skipTaskbar:true,alwaysOnTop:true,
+     webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+   overlay.setIgnoreMouseEvents(true);
+   overlay.setAlwaysOnTop(true,'screen-saver');
+   const html='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'+
+     '<style>body{margin:0;overflow:hidden}b{position:absolute;box-sizing:border-box;width:28px;height:28px;border:2px solid white;border-radius:50%;background:black;color:white;box-shadow:0 2px 6px #0007;text-align:center;font:600 14px/24px Segoe UI}</style>'+
+     marks.map(({left,top},i)=>'<b style="left:'+left+'px;top:'+top+'px">'+(i+1)+'</b>').join('');
+   try{
+     await overlay.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html));
+     signal.throwIfAborted();
+     if(overlay!==win)throw Error('Stopped');
+     overlay.setBounds({x:p.x,y:p.y,width,height});
+     overlay.showInactive();
+     timer=setTimeout(clear,20000);
+     return entries;
+   }catch(e){if(overlay===win)clear();throw e}
+ }
+ return {show,clear,numbers};
 }
 module.exports={overlay};

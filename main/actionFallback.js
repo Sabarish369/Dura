@@ -3,7 +3,7 @@ const injected=require('../vendor/playwright/injectedScriptSource').source;
 const page=require('./actionPage');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const states=new WeakMap();
-const names=['getAriaSnapshot','actByRole','inspectScreenVisual','clickAtXY','typeAfterClickXY'];
+const names=['getAriaSnapshot','actByRole','inspectScreenVisual','pointAtRole','clickAtXY','typeAfterClickXY'];
 function state(b,g){
  const key=g||b;
  let t=states.get(key);
@@ -56,13 +56,17 @@ async function execute(b,name,args={},g){
    return {tier:2,...t.aria};
  };
  async function vision(){
-   if(t.view&&Date.now()-t.view.at<=90000&&['x','y','width','height'].every(k=>t.view[k]===viewport[k]))return {tier:3,width:t.view.w,height:t.view.h,alreadyCaptured:true};
+   if(args.zoomX===undefined&&args.zoomY===undefined&&t.view&&Date.now()-t.view.at<=90000&&['x','y','width','height'].every(k=>t.view[k]===viewport[k]))return {tier:3,width:t.view.w,height:t.view.h,alreadyCaptured:true};
    if(!t.aria)await snapshot();
    await guard();
    if(await b.sensitive(undefined,true))throw Error('Protected fields excluded from capture. Use the DOM index.');
-   const scale=Math.min(1,1280/viewport.width);
+   const zoom=args.zoomX!==undefined||args.zoomY!==undefined;
+   if(zoom&&(!t.view||t.view.crop||Date.now()-t.view.at>30000||!['x','y','width','height'].every(k=>t.view[k]===viewport[k])))throw Error('Inspect the current viewport first.');
+   const crop=zoom?require('./zoom').bounds(viewport.width,viewport.height,args.zoomX,args.zoomY):null;
+   const region=crop||{x:0,y:0,width:viewport.width,height:viewport.height};
+   const scale=zoom?1:Math.min(1,1280/viewport.width);
    let timeout;
-   const {data}=await Promise.race([cmd('Page.captureScreenshot',{format:'jpeg',quality:55,fromSurface:true,captureBeyondViewport:false,clip:{x:viewport.x,y:viewport.y,width:viewport.width,height:viewport.height,scale}}),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Capture timed out. Bring the tab to the foreground.')),6000)})]).finally(()=>clearTimeout(timeout));
+   const {data}=await Promise.race([cmd('Page.captureScreenshot',{format:'jpeg',quality:55,fromSurface:true,captureBeyondViewport:false,clip:{x:viewport.x+region.x,y:viewport.y+region.y,width:region.width,height:region.height,scale}}),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Capture timed out. Bring the tab to the foreground.')),6000)})]).finally(()=>clearTimeout(timeout));
    const {nativeImage}=require('electron');
    let img=nativeImage.createFromBuffer(Buffer.from(data,'base64'));
    if(img.isEmpty())throw Error('Screenshot unavailable');
@@ -70,21 +74,35 @@ async function execute(b,name,args={},g){
    if(originalWidth>1280)img=img.resize({width:1280});
    const {width:w,height:h}=img.getSize();
    if(await b.sensitive(undefined,true)||JSON.stringify(await guard())!==JSON.stringify(viewport))throw Error('Viewport changed. Inspect again.');
-   t.view={...viewport,w,h,at:Date.now()};
+   t.view={...viewport,w,h,crop,at:Date.now()};
    t.image=w===originalWidth?data:img.toJPEG(55).toString('base64');
    b.emit('actionTier',3);
    return {tier:3,width:w,height:h,next:'Use coordinateSpace normalized and x,y from 0 to 1000 for this one JPEG. Do not guess.'};
  }
  if(name==='getAriaSnapshot')return snapshot();
  if(name==='inspectScreenVisual')return vision();
- const role=name==='actByRole';
+ const pointing=name==='pointAtRole';
+ const role=name==='actByRole'||pointing;
  let point;
  if(role){
+   if(pointing)args={...args,action:'click'};
    if(!/^[a-z]+$/.test(args.role)||typeof args.name!=='string'||!args.name.trim()||!['fill','click','dblclick','press'].includes(args.action))throw Error('Specify role, accessible name and action');
    if(!t.aria&&!await b.sensitive(undefined,true))await snapshot();
-   point=await ui('role',args);
-   if(point.ambiguous)return {...await snapshot(),executed:false,reason:'Ambiguous control. Choose the specific target.'};
-   if(point.missing)return {...await vision(),executed:false};
+   point=await ui(args.numberOnly?'choices':'role',args);
+   if(args.numberOnly)return point;
+   if(point.ambiguous){
+     if((g?.replay||g?.pointOnly)&&b.chooseTarget){
+       const selected=await b.chooseTarget(g,args,point.choices);
+       check();
+       return execute(b,name,{...args,scope:selected},g);
+     }
+     return {executed:false,reason:'Ambiguous control. Choose the specific target.',choices:point.choices.length};
+   }
+   if(point.missing)return pointing||g?.replay?{executed:false,reason:'Control not visible.'}:{...await vision(),executed:false};
+   if(pointing){
+     await ui('ring',{x:point.x,y:point.y,role:true});
+     return {ok:true,verified:true,scope:point.scope,pointed:true};
+   }
  }else{
    const v=t.view;
    if(!v||Date.now()-v.at>90000||['x','y','width','height'].some(k=>v[k]!==viewport[k])){
@@ -95,7 +113,8 @@ async function execute(b,name,args={},g){
      args={...args,x:Math.min(v.w-1,Math.floor(args.x*v.w/1000)),y:Math.min(v.h-1,Math.floor(args.y*v.h/1000))};
    }else if(args.coordinateSpace&&args.coordinateSpace!=='pixels')throw Error('Specify pixels or normalized');
    if(!Number.isInteger(args.x)||!Number.isInteger(args.y)||args.x<0||args.y<0||args.x>=v.w||args.y>=v.h)throw Error('Outside screenshot');
-   point={x:(args.x+.5)*v.width/v.w,y:(args.y+.5)*v.height/v.h};
+   const region=v.crop||{x:0,y:0,width:v.width,height:v.height};
+   point={x:region.x+(args.x+.5)*region.width/v.w,y:region.y+(args.y+.5)*region.height/v.h};
  }
  const {x,y}=point;
  const fill=role&&args.action==='fill',press=role&&args.action==='press',typing=name==='typeAfterClickXY';
@@ -105,6 +124,9 @@ async function execute(b,name,args={},g){
  if(press&&!Object.hasOwn(codes,key))throw Error('Specify one supported key in text');
  await cmd('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
  const {label,send}=await ui('ring',{x,y,role});
+ if(g?.replay){
+   if(send||!role||args.action!=='click'||!(await ui('safeReplay',{x,y})).ok)throw Error('Use a separate request for this action.');
+ }
  if(g&&b.confirmTarget)await b.confirmTarget(g,label,args);
  const glide=await run('('+require('./pointerCue')+')('+JSON.stringify(x)+','+JSON.stringify(y)+')');
  await wait(Math.max(210,glide));await guard();
@@ -130,7 +152,7 @@ async function execute(b,name,args={},g){
    await guard();
    for(const type of ['keyDown','keyUp'])await cmd('Input.dispatchKeyEvent',{type,key:key==='Space'?' ':key,code:key,windowsVirtualKeyCode:codes[key],...(type==='keyDown'&&['Enter','Space'].includes(key)?{text:key==='Enter'?'\r':' '}:{})});
  }
- return {executed:true,tier:role?2:3};
+ return {executed:true,tier:role?2:3,scope:point.scope};
  };
  const submitting=press?key==='Enter':fill||typing?args.submit===true:send&&!args.rightClick;
  return submitting?require('./aiWait').submit(b,perform):perform();

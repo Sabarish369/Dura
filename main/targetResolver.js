@@ -37,6 +37,7 @@ async function selected(client,w,signal){
 }
 async function discover(cfg,signal){
  const methods=[];
+ if(cfg.label==='Settings')methods.push({method:'uri',uri:'ms-settings:'});
  const classic={notepad:'notepad.exe',paint:'mspaint.exe',cmd:'cmd.exe','snipping tool':'SnippingTool.exe'};
  if(Object.hasOwn(classic,cfg.label.toLowerCase())){
    const file=path.join(process.env.SystemRoot,'System32',classic[cfg.label.toLowerCase()]);
@@ -73,6 +74,11 @@ async function discover(cfg,signal){
  return methods;
 }
 function launch(m,report){
+ const desk=require('./duraDeskClient');
+ if(desk.active()&&['start','path','uri','aumid'].includes(m.method)){
+   const target=m.uri||m.args?.[0]||m.file;
+   return desk.launch(target);
+ }
  if(m.method==='uri')return require('electron').shell.openExternal(m.uri);
  if(m.method==='start')return require('electron').shell.openPath(m.file).then(err=>{if(err)throw Error(err)});
  return new Promise((resolve,reject)=>{

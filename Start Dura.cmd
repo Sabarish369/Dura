@@ -4,6 +4,7 @@ cd /d "%~dp0"
 if not exist "node_modules\electron\dist\electron.exe" goto setup
 if not exist "main\DuraGuard.exe" goto setup
 if not exist "os_helper\DuraUIA.exe" goto setup
+if not exist "duradesk\.venv\Scripts\python.exe" goto setup
 goto launch
 :setup
 echo Setting up Dura. The first download may take a few minutes.

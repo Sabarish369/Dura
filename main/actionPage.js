@@ -22,19 +22,53 @@ module.exports=function actionPage(op,a){
    const yaml=pw.ariaSnapshot(document.body,{mode:'expect'});
    return {yaml:yaml.slice(0,16000),truncated:yaml.length>16000};
  }
- if(op==='role'){
+ if(op==='role'||op==='point'||op==='choices'){ 
    const selector='internal:role='+a.role+'[name='+JSON.stringify(a.name)+'s]';
    const els=pw.querySelectorAll(pw.parseSelector(selector),document).filter(visible);
    if(!els.length)return {missing:true};
-   if(els.length>1&&a.unique)return {ambiguous:true};
-   const el=els[0];
+   const scope=el=>{
+     const parent=el.parentElement?.closest('[aria-label],[id]');
+     const area=parent?.getAttribute('aria-label')||parent?.id||'';
+     const url=el.closest('a[href]')?.href;
+     const link=url?new URL(url):null;
+     return [area.slice(0,100),link?.origin===location.origin?link.pathname:''].join('|');
+   };
+   const matches=els.filter(el=>!blocked(el)&&(!a.scope||scope(el)===a.scope));
+   if(!matches.length||matches.length!==els.length&&!a.scope)return {error:'Protected or changed target'};
+   if(matches.length>1||op==='choices'){
+     if(matches.length>8) return {error:'Too many matching controls. Choose a more specific name.'};
+     const choices=matches.map((el,i)=>{
+       const rect=el.getBoundingClientRect();
+       const visible=rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth;
+       if(visible){
+         const tag=document.createElement('div');
+         tag.textContent=String(i+1);
+         Object.assign(tag.style,{position:'fixed',left:rect.left+'px',top:rect.top+'px',background:'black',color:'white',border:'2px solid white',padding:'5px 9px',borderRadius:'9px',font:'bold 15px sans-serif',zIndex:2147483647,pointerEvents:'none'});
+         document.documentElement.append(tag);
+         setTimeout(()=>tag.remove(),12000);
+       }
+       return {scope:scope(el),visible};
+     });
+     return {ambiguous:matches.length>1,choices};
+   }
+   const el=matches[0];
    if(privateTarget(el))return {error:'PRIVACY_PAUSE'};
    if(blocked(el))return {error:'Protected or disabled control'};
    el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
    const r=el.getBoundingClientRect(),x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;
    if(!el.contains(hit(x,y)))return {missing:true};
    globalThis.duraRole=el;
-   return {x,y};
+   return {x,y,scope:scope(el)};
+ }
+ if(op==='safeReplay'){
+   const e=hit(a.x,a.y);
+   const control=globalThis.duraRole;
+   if(blocked(e)||!control?.contains(e)||control.closest('form,[role=dialog],[role=alertdialog]')||control.matches('input,button[type=submit],a[download],a[target]'))return {ok:false};
+   if(control.matches('a[href]')){
+     const url=new URL(control.href);
+     if(url.origin!==location.origin||url.search)return {ok:false};
+   }
+   return {ok:true};
  }
  if(op==='fill'||op==='press'){
    const el=globalThis.duraRole;

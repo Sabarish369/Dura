@@ -75,11 +75,12 @@ partial class Program {
    }else p.Remove("set_range");
    return new(string.Join(".", (int[])Prop(A.RuntimeIdProperty)),name[..Math.Min(180,name.Length)],type,c.AutomationId,r.IsEmpty?[]:[r.X,r.Y,r.Width,r.Height],p.ToArray(),state,c.IsEnabled,value,min,max,c.HasKeyboardFocus);
  }
+ const int MaxTreeDepth=24;
  static bool WalkLimited<T>(T root,Func<T,IEnumerable<T>> children,Action<T> visit,Stopwatch clock){
    bool truncated=false;int count=0;
    void Walk(T parent,int depth){
      foreach(var el in children(parent)){
-       if(depth>8){truncated=true;return;}
+       if(depth>MaxTreeDepth){truncated=true;return;}
        if(count>=500||clock.ElapsedMilliseconds>=400){truncated=true;return;}
        count++;visit(el);Walk(el,depth+1);
      }
@@ -90,7 +91,11 @@ partial class Program {
    int count=0;var clock=Stopwatch.StartNew();
    bool truncated=WalkLimited(0,i=>i==0?Enumerable.Range(1,2000):Enumerable.Empty<int>(),i=>count++,clock);
    if(!truncated||count!=500||clock.ElapsedMilliseconds>=400)throw new Exception("Tree cap failed");
-   Console.WriteLine($"PASS 2000 mock nodes, {count} retained, truncated, {clock.ElapsedMilliseconds} ms");
+   clock.Restart();
+   var depth=0;
+   if(WalkLimited(0,i=>i<18?new[]{i+1}:Array.Empty<int>(),i=>depth++,clock)||depth!=18)throw new Exception("Nested control lookup failed");
+   if(!WalkLimited(0,i=>i<30?new[]{i+1}:Array.Empty<int>(),i=>{},clock))throw new Exception("Depth limit failed");
+   Console.WriteLine($"PASS 2000 mock nodes, {count} retained, bounded nested tree depth");
  }
  static object Snapshot(A root,Window w,IntPtr content,Stopwatch clock){
    cache.Clear();bound=null;proof=null;var scanStart=Environment.TickCount64;

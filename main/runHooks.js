@@ -32,9 +32,11 @@ function setup(send){
    const caps=require('./capabilities'),runtime=caps.state(),laneOrder=parts.map(p=>p.lane);
    const models=laneOrder.includes('browser')?[settings.mode==='ollama'?'ollama:'+settings.ollamaModel:settings.mode==='rest'?'gemini:gemini-3.1-flash-lite':'gemini:'+(model||'gemini-live-1').replace(/^models\//,'')]:[];
    ending=null;
-   if(laneOrder.includes('vlm_os'))models.push('local:uia',...new Set([...require('./osPlanner').configured(settings),...(runtime.vlm_fallback_enabled&&settings.geminiApiKey?[require('../config/os_harness.json').vlm_model]:[])]));
-   log.startRun(undefined,{laneOrder,models,flags:{memory:memory.enabled(),modes:runtime.modes,vlm_fallback_enabled:runtime.vlm_fallback_enabled},capabilities:caps.tier()});
-   log.append('user_command',{text:require('./redact').command(text),origin,lane:laneOrder.join(' → '),reason:parts.map(p=>p.skill||p.action||p.lane).join(', '),flaggedSensitive:parts.some(p=>p.memory)});
+   if(parts.some(p=>p.liveDesktop))models.push('local:uia','gemini:live');
+   else if(laneOrder.includes('vlm_os'))models.push('local:duradesk','local:uia',...new Set([...require('./osPlanner').configured(settings),...(runtime.vlm_fallback_enabled&&settings.geminiApiKey?[require('../config/os_harness.json').vlm_model]:[])]));
+   const liveDesktop=parts.some(p=>p.liveDesktop);
+   log.startRun(undefined,{laneOrder,models,flags:{memory:memory.enabled(),modes:runtime.modes,vlm_fallback_enabled:runtime.vlm_fallback_enabled,desktop_live:liveDesktop},capabilities:caps.tier()});
+   log.append('user_command',{text:require('./redact').command(text),origin,lane:laneOrder.join(' → '),reason:parts.map(p=>p.skill||p.action||p.lane).join(', '),flaggedSensitive:parts.some(p=>p.memory||p.desktopPlan||p.controlRequest)});
    for(const p of parts)log.append('router',{ruleId:p.ruleId,signalIds:p.signalIds});
    log.append('goal_event',{status:'created'});
    }catch{}
@@ -72,8 +74,9 @@ function setup(send){
    queue.enqueue=(g,c)=>trace(c.name,'browser',c.args,()=>enqueue(g,c));
    queue.runFast=(commands,origin,driver)=>{
      const seen=new Map();
-     return fast(commands,origin,{dispatch:(cmd,...rest)=>trace(cmd.skill||cmd.action||'UIA',cmd.lane,cmd.args||{},async()=>{
+     return fast(commands,origin,{dispatch:(cmd,...rest)=>trace(cmd.controlRequest?'UIA_'+cmd.controlRequest.kind:cmd.desktopPlan?.kind||cmd.skill||cmd.action||'DuraDesk',cmd.lane,cmd.args||{},async()=>{
        const r=await driver.dispatch(cmd,...rest);
+       if(cmd.controlRequest)return r;
        if(r.handedBack&&!r.safety&&queue.currentGoal?.controller.signal===rest[1]){handbacks.set(queue.currentGoal,r.reasonCode);return r}
        if(!r.ok&&(r.safety||/^(Paused:|Needs cursor control|Can't control admin|Desktop planner unavailable|uia_timeout|UIA timed out)/.test(r.error)||['user_denied','uia_empty','secure_desktop','wrong_target_window','vlm_disabled','elevated_window','password_element'].includes(r.reasonCode))){
          const t=scope.getStore(),reasonCode=r.reasonCode||(t?.reasonCode!=='allowed'&&t?.reasonCode)||code(r.error);

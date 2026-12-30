@@ -100,14 +100,14 @@ function install(q){
            if(!spend())handBack(q,g,s.last.reasonCode);
            return result;
          }
-         if(name==='completeGoal'&&s.docs&&!s.readBack)call={...call,args:{...call.args,summary:'Google Docs changes are unverified. Read the document to confirm.'}};
+         if(name==='completeGoal'&&s.docs&&!s.readBack&&!g.tableHash)call={...call,args:{...call.args,summary:'Google Docs changes are unverified. Read the document to confirm.'}};
          attempts++;
          result=await step(g,call);
          if(result?.ok===false)throw result;
          if(result==='Page changed')throw Error('Page changed');
          if(docs)s.doc=docId(b);
          if(s.docs&&s.doc&&s.doc===docId(b)&&name==='copyContent'&&result?.text?.trim())s.readBack=true;
-         if(name==='completeGoal'&&result?.done&&s.docs&&!s.readBack){g.outcome='unverified';result={...result,verified:false,outcome:'unverified'}}
+         if(name==='completeGoal'&&result?.done&&s.docs&&!s.readBack&&!g.tableHash){g.outcome='unverified';result={...result,verified:false,outcome:'unverified'}}
          if(recovery)event({...recovery,attempt:attempts,outcome:'recovered',waitMs});
          return result;
        }catch(e){
@@ -121,6 +121,10 @@ function install(q){
              if(kind==='safety'){g.autoContinue=false;if(g.status!=='PRIVACY_PAUSE')q.mark('PRIVACY_PAUSE','browser_recovery')}
              else q.mark('CANCELLED');
            }
+           return result;
+         }
+         if(g.pendingWrite||g.reconcile||g.checkpointFailed){
+           if(q.currentGoal===g&&g.autoContinue)block(g,e.message||'Review the interrupted write before continuing.');
            return result;
          }
          if(!g.autoContinue||g!==q.currentGoal)return result;

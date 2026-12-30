@@ -6,6 +6,7 @@ const permission=require('./osPermissions');
 const pollDelay=start=>Date.now()-start<300?40:Math.min(160,60+Math.floor((Date.now()-start-300)/5));
 const universal=require('./universalLoop'),{shellOnly}=universal;
 const cursor='Control not available in this mode';
+const planCheck=require('./desktopPlanCheck');
 function intent(text){
  const named=text.match(/^click .+ in (chrome|spotify|whatsapp|vs code|visual studio code)[.!?]?$/i);
  if(named)return {app:({'vs code':'code','visual studio code':'code'})[named[1].toLowerCase()]||named[1].toLowerCase()};
@@ -80,11 +81,12 @@ function movedView(before,after){
  });
 }
 function create({memory,root,language,browser,client,guide,kill,enabled,telemetry,settings,emit,desktopActions,openSettings,plan=planner.plan}){
+ const controls=require('./desktopControls').create({guide,client,enabled,emit});
  async function dispatch(cmd,origin,signal=new AbortController().signal){
    const mode=cmd.mode||'drive',text=cmd.text,i=intent(text),history=[];
    const status=v=>emit('osStatus','OS (Beta) · '+v);
    const check=()=>{signal.throwIfAborted();if(!enabled())throw Error('Enable desktop control in Settings or finish the private step')};
-   let scrolled=false,visual=false,visualSteps=0,bound,span,failures=0,last='',ready=false;
+   let scrolled=false,visual=false,visualSteps=0,bound,span,ready=false;
    const request=async (op,token)=>{check();const t=now(),res=await client.request(op,signal,token);check();if(!ready)span?.transport(Math.max(0,now()-Math.max(t,res.at||now())));return res};
    const senses=require('./windowSenses').create(signal,origin,request);
    const unreadable=()=>require('./windowSenses').stop();
@@ -103,6 +105,11 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
    try{
      if(!trusted(origin)||cmd.origin!==origin||cmd.lane!=='vlm_os'||!require('./router').modes.includes(mode))throw Error('Untrusted desktop request');
      check();guide.clear();
+     if(cmd.desktopPlan&&mode!=='drive')throw Error('Use drive mode to perform this task.');
+     if(cmd.desktopPlan&&!['calculate','inspect'].includes(cmd.desktopPlan.kind)){
+       const folders=browser?.deskFolders||{documents:require('electron').app.getPath('documents'),downloads:require('electron').app.getPath('downloads')};
+       return await require('./desktopWorkflow').run(cmd.desktopPlan,{client,origin,signal,status,check,settings:settings(),folders});
+     }
      if(browser?.activeGoal)browser.activeGoal.awaitingDrive=false;
      if(cmd.snap){
        const count=await desktopActions.snap(client,origin,signal);
@@ -110,7 +117,24 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      }
      if(cmd.tabs)return await require('./tabCommands').run(browser,text,origin,signal);
      const directApp=cmd.desktopApp||cmd.native&&cmd.action==='launchApp'&&!cmd.confirm&&cmd.args?.target;
-     if(cmd.native&&!directApp)return await desktopActions.dispatch(cmd,origin,signal);
+     if(cmd.native&&!directApp){
+       if(cmd.confirm)status('Waiting for confirmation');
+       else status('Performing action');
+       const result=await desktopActions.dispatch(cmd,origin,signal);
+       if(!result.ok)return result;
+       status('Verifying result');
+       if(cmd.action==='openWindowsSetting'){
+         const desk=require('./duraDeskClient');
+         await require('./desktopWorkflow').readBack(async()=>{
+           const windows=await desk.execute({action:'list_windows'});
+           return windows.some(w=>w.active&&/^SystemSettings$/i.test(w.process));
+         },signal);
+       }
+       if(cmd.action==='launchApp'&&cmd.confirm)throw Error('Launch requested. I could not verify the application window.');
+       if(cmd.action==='mediaControl'||cmd.action==='adjustVolume'&&cmd.args.steps&&result.level==null)
+         return {ok:false,error:'Windows received the command. I could not verify the result.'};
+       return result;
+     }
      if(cmd.skill){
        const skills=require('./skills'),match=skills.match(text,origin);
        if(!match?.params||match.skill!==cmd.skill)throw Error('Invalid playbook');
@@ -136,7 +160,7 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      const apps=require('../config/apps.json');
      const named=require('./appNames').match(text.replace(/["“][^"”]*["”]/g,' '),Object.keys(apps));
      const explicitApp=text.match(/\b(?:in|inside|using|within|on) (?:the )?([\w -]+?)(?: desktop app| app)?[.!?]*$/i)?.[1]?.trim().toLowerCase();
-     const target=cmd.activeWindow?null:cmd.universal&&cmd.targetApp?cmd.targetApp:directApp||(explicitApp&&Object.hasOwn(apps,explicitApp)?explicitApp:null)||cmd.targetApp||named||(i.app!=='system'?i.app:null);
+     const target=cmd.activeWindow?null:cmd.desktopPlan?.kind==='inspect'?(named||cmd.desktopPlan.name.toLowerCase()):cmd.universal&&cmd.targetApp?cmd.targetApp:directApp||(explicitApp&&Object.hasOwn(apps,explicitApp)?explicitApp:null)||cmd.targetApp||named||(i.app!=='system'?i.app:null);
      const contextual=cmd.activeWindow||target&&!Object.hasOwn(apps,target);
      if(!target&&!contextual){
        const code=target?'app_not_found':'window_not_matched';
@@ -153,7 +177,7 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      if(start&&!start.desktopApp&&!start.native)return {ok:false,stage:'resolve_app',code:'app_not_found',reasonCode:'app_not_found',error:"I couldn't find "+apps[target].label+". [resolve_app · app_not_found]",handedBack:true};
      async function bindTarget(){
        if(contextual){
-         bound=await universal.resolve(request,signal,target,mode==='drive'&&(cmd.openInstalled||/^(?:open|start|launch) /i.test(text)));
+         bound=await universal.resolve(request,signal,target,mode==='drive'&&cmd.desktopPlan?.kind!=='inspect'&&(cmd.openInstalled||/^(?:open|start|launch) /i.test(text)));
          bound=await resolver.selected(client,bound,signal);
          if(bound.blocked||bound.elevated)throw Object.assign(Error('Paused: your turn'),{reasonCode:bound.elevated?'elevated_window':'privacy_window_blocked'});
          if(cmd.openInstalled&&!bound.active){
@@ -163,17 +187,49 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
          return result('Window selected');
        }
        const opened=await resolver.resolve(start,origin,signal,client,{
-         enabled,status,observeOnly:i.preview,continueTask:!directApp,bind:w=>{bound=w}
+         enabled,status,observeOnly:i.preview||cmd.desktopPlan?.kind==='inspect',continueTask:!directApp,bind:w=>{bound=w}
        });
        if(!opened.ok)status(opened.detail||opened.error);
        return opened;
      }
      const opened=await bindTarget();
-     if(!opened.ok||directApp||cmd.openInstalled)return opened;
+     if(!opened.ok||cmd.openInstalled)return opened;
+     if(directApp){
+       const desk=require('./duraDeskClient');
+       if(bound&&!bound.active&&desk.managed()){
+         await desk.windowAction('focus',bound);
+         if(!(await resolver.selected(client,bound,signal)).active)throw Error('Window focus unverified.');
+       }
+       return {...opened,verified:true};
+     }
      check();
+     const desk=require('./duraDeskClient');
+     if(desk.managed()&&mode==='drive'&&!i.expr&&!i.preview){
+       status('Inspecting desktop controls');
+       try{
+         const controls=await desk.windowAction('ui_tree',bound);
+         if(cmd.desktopPlan?.kind==='inspect'){
+           const labels=controls.controls.filter(n=>['Button','MenuItem','CheckBox','Edit'].includes(n.type)&&n.name).map(n=>n.name);
+           return {ok:true,verified:true,detail:controls.count+' controls · '+labels.slice(0,6).join(' · ')};
+         }
+       }catch(error){
+         if(cmd.desktopPlan?.kind==='inspect')throw error;
+         if(!['connect_failed','ui_tree_failed','control_not_found'].includes(error.reasonCode))throw error;
+       }
+     }
      // One local search batch, bound to a single labelled, empty UIA search field.
      const query=text.match(/^(?:open|launch|start) (?:whatsapp|discord|spotify) (?:and then|then|and) (?:search|find) (?:for )?["“]?([^"”\r\n]{1,256}?)["”]?[.!?]?$/i)||text.match(/^search (?:for )?["“]?([^"”\r\n]{1,256}?)["”]? (?:in|inside|on) (?:the )?(?:whatsapp|discord|spotify)(?: desktop app| app)?[.!?]?$/i);
      if(query&&mode==='drive'&&['whatsapp','discord','spotify'].includes(target)){
+       if(desk.managed()&&target!=='whatsapp'){
+         if(!bound.active)await desk.windowAction('focus',bound);
+         try{
+           const result=await desk.windowAction('search',bound,{},query[1].trim());
+           if(result.verified)return {ok:true,verified:true,detail:'Search field verified'};
+           throw Error('Search input unverified');
+         }catch(e){
+           if(e.reasonCode!=='control_not_found')throw e;
+         }
+       }
        const {window,nodes}=await observe();
        const fields=nodes.filter(n=>n.enabled&&n.controlType==='Edit'&&/^Search(?: or start new chat)?$/i.test(n.name)&&n.patterns.includes('Value'));
        if(fields.length===1){
@@ -182,9 +238,18 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
          const ctx={origin,lane:'vlm_os',window,element,userValue:value,authorized:true};
          const op={op:'act',hwnd:window.hwnd,id:element.id,pattern:'SetValue',value,searchField:true};
          const sent=await request(op,gate.issue(action,ctx,op));
-         if(!sent.verified)throw Error('Search input unverified');
-         return result('Search field filled');
+         if(!sent.verified)throw Object.assign(Error('Search input unverified'),{reasonCode:sent.reasonCode||'unverified_input'});
+         return {...result('Search field filled'),verified:true};
        }
+     }
+     if(i.expr&&mode==='drive'&&require('./duraDeskClient').managed()){
+       const desk=require('./duraDeskClient');
+       if(!bound.active)await desk.windowAction('focus',bound);
+       status('Performing calculation');
+       const answer=await desk.windowAction('calculator',bound,{operands:i.expr.slice(1,3)});
+       status('Verifying result');
+       if(!answer.verified||answer.result!==Number(i.expr[1])*Number(i.expr[2]))throw Error('Calculator result unverified.');
+       return {...result('Calculator · '+answer.result),verified:true};
      }
      if(i.expr&&!i.preview){
        const {nodes}=await observe();
@@ -197,6 +262,13 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
        if(!nav.ok)throw Error(nav.error);
        const t=telemetry?.begin('openWindowsSetting',signal,mode);
        try{check();t?.dispatch();await openSettings('ms-settings:'+i.page);await wait(120);check();t?.finish('ok')}catch(e){t?.finish('error');throw e}
+     }
+     let replans=0;
+     function refreshPlan(){
+       check();
+       if(++replans>2)throw Object.assign(Error('The window kept changing. Inspect it before continuing.'),{reasonCode:'stale_plan'});
+       status('Screen changed · Checking the target again');
+       span?.finish('ok');
      }
      steps: while(true){
        check();ready=false;
@@ -252,7 +324,18 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
            const verdict=gate.check(action,ctx);if(!verdict.ok&&verdict.error!==cursor)throw Error(verdict.error);
 
            span?.type('click');
-           const sent=await require('./navigation').click({n:el,window,origin,signal,request});span?.dispatch(sent.at);
+           let sent;
+           if(desk.managed()&&el.name&&el.patterns.some(p=>['Invoke','Toggle','Select'].includes(p))){
+             if(!window.active)await desk.windowAction('focus',window);
+             try{
+               sent=await desk.windowAction('invoke',window,{role:el.controlType,aid:el.automationId,label:el.name});
+             }catch(error){
+               if(!['control_not_found','unsupported_control'].includes(error.reasonCode))throw error;
+             }
+           }
+           sent??=await require('./navigation').click({n:el,window,origin,signal,request});
+           span?.dispatch(sent.at);
+           status('Verifying result');
            const clickStart=Date.now(),until=clickStart+require('../config/os_harness.json').app_response_timeout_ms;
            while(Date.now()<until){
              await wait(pollDelay(clickStart));const after=await observe();
@@ -260,7 +343,7 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
                span?.response();status('Visible change');span?.finish('ok');return result('Visible change');
              }
            }
-           throw Error('Click unverified. Check the target.');
+           throw Object.assign(Error('Click sent once. Check the target before retrying.'),{reasonCode:'effect_unverified'});
          }
          }
        }
@@ -268,13 +351,14 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
        let a=localPlan(i,text,nodes,history);
        require('./diagnostics').record({planner:'local',model:'local:uia',kind:a?'tool_call':'no_match',latencyMs:Math.round(performance.now()-started)});
        if(!a&&!i.value&&!i.folder&&!i.expr&&!i.target&&(cmd.universal||contextual||shellOnly(nodes)))visual=true;
+       let planned=false;
        if(!visual&&(!a||a.action==='unsupported')&&!i.value&&!i.folder&&!i.expr){
          if(i.target)throw Error('Specify on, off or toggle for '+i.target);
          if(i.app==='notepad'||i.app==='explorer')throw Error('Specify the exact text or folder in your request');
          const ctrl=new AbortController(),release=kill.stream(ctrl);
          try{
            if(plan!==planner.plan||planner.configured(settings()).length){
-           status('Planning');
+           status('Planning');planned=true;
            span?.egress();a=await plan({settings:settings(),request:text,nodes,history,signal:AbortSignal.any([signal,ctrl.signal])});
            }
          }catch(e){
@@ -283,6 +367,9 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
          }finally{ctrl.abort();release()}
        }
 
+       if(planned&&a&&planCheck.changed(snapshot,await observe(),a.id)){
+         refreshPlan();continue steps;
+       }
        const candidate=nodes.find(n=>n.id===a?.id);
        if(!visual&&a&&a.action!=='done'&&candidate?.enabled){
          const probe=gate.check({...a,value:i.value},{origin,lane:'vlm_os',window,element:candidate,userValue:i.value,authorized:allowed(i,text,candidate,a)});
@@ -314,25 +401,29 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
          try{
            if(local&&['x','y','width','height'].some(k=>scan.rect[k]!==frame.rect[k]))throw Error('Target moved during OCR');
            if(!local)span?.egress();
-           const stream=local?['click 0 0']:vision.generate({key:settings().geminiApiKey,image:frame.image,request:await universal.context(request,window,history,text),signal:AbortSignal.any([signal,ctrl.signal])});
+           const stream=local?['click 0 0']:vision.withZoom({key:settings().geminiApiKey,window,origin,request,frame,task:await universal.context(request,window,history,text),signal:AbortSignal.any([signal,ctrl.signal])});
            for await(const line of stream){
              const cmd=vision.parse(line);if(!cmd)continue;span?.planned();span?.type(cmd.action);
+             require('./diagnostics').scope.getStore()?.log?.append('target_stage',{stage:'vision_plan',code:cmd.action});
              if(cmd.action!=='click'){
                ctrl.abort();frame.image=null;
-               if(cmd.action==='ask_user')throw Error('The next target is unclear. Point out the control to continue.');
+               if(cmd.action==='ask_user')throw Object.assign(Error('The next target is unclear. Point out the control to continue.'),{reasonCode:'vision_clarification'});
                if(cmd.action==='wait'){
                  status('Waiting for the app');
                  await require('node:timers/promises').setTimeout(cmd.ms,null,{signal});
                  history.push({action:'wait'});visual=true;span?.finish('ok');continue steps;
                }
-               if(cmd.action==='done'&&history.some(h=>h.action!=='wait')){span?.finish('ok');return result('Visible change · completion reported by vision')}
-               if(mode!=='drive'||i.preview||cmd.action==='fail'||cmd.action==='done')throw Error('No verified action available');
+               if(cmd.action==='done'&&history.some(h=>h.action!=='wait'))throw Object.assign(Error('The screen changed. I could not verify the requested outcome.'),{reasonCode:'vision_unverified'});
+               if(mode!=='drive'||i.preview||cmd.action==='fail'||cmd.action==='done')throw Object.assign(Error('No verified action available'),{reasonCode:'vision_no_action'});
                if(permission.hard(text))throw Error('Paused: your turn');
+               if(await planCheck.visual({before:snapshot,frame,observe,origin,request,signal})){
+                 refreshPlan();visual=true;continue steps;
+               }
                if(cmd.action==='type'&&history.some(h=>h.action==='type'&&h.inputOffset===text.indexOf(cmd.arg)))throw Error('Repeated typing prevented');
                const dispatched=['type','press','scroll'].includes(cmd.action)?
                  await universal.input({cmd,snapshot,origin,signal,request,text}):
                  await require('./navigation').visualAction({cmd,snapshot,origin,signal,request,intent:i,text});
-               if(!dispatched)throw Error('Unverified navigation step');
+               if(!dispatched)throw Object.assign(Error('Unverified navigation step'),{reasonCode:'vision_navigation_unavailable'});
                if(cmd.action==='press'&&['Alt+Tab','Win'].includes(cmd.arg)){
                  await wait(250);bound=await universal.resolve(request,signal);
                  await observe();span?.finish('ok');history.push({action:'switch'});visual=true;continue steps;
@@ -363,10 +454,14 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
              }
              if(decision.decision==='fixable')unreadable();
              if(decision.decision==='confirm'&&decision.error!==cursor)throw Object.assign(Error('Paused: your turn'),{reasonCode:'action_confirmation'});
-             if(mode!=='drive'||decision.error!==cursor||cmd.action!=='click')throw Error(decision.error||cursor);
+             if(mode!=='drive'||decision.error!==cursor||cmd.action!=='click')throw Object.assign(Error(decision.error||cursor),{reasonCode:decision.reasonCode||'action_not_authorized'});
   
              if(!await gate.requestDrive(signal))throw Error('Cursor control declined');
              check();
+             const location=local?{x:(point.x-frame.rect.x)*1000/frame.rect.width,y:(point.y-frame.rect.y)*1000/frame.rect.height}:cmd;
+             if(await planCheck.visual({before:snapshot,frame,point:location,observe,origin,request,signal})){
+               refreshPlan();visual=true;continue steps;
+             }
              const cfg=require('../config/os_harness.json');
              const context={...resolution,origin,window:window,element:el,authorized:true,lane:'vlm_os',mode:'drive',goal:signal};
              const op={op:'drive',action:'click',doubleClick:!!cmd.doubleClick,elementResolution:resolution.elementResolution,id:el.id,name:el.name,automationId:el.automationId,hwnd:window.hwnd,rect:frame.rect,...point,threshold:cfg.takeover_mouse_threshold_px};
@@ -384,14 +479,17 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
                  verified=await frameChanged(after);nextFrameCheck=Date.now()+250;
                }
              }while(!verified&&Date.now()<end);
-             if(!verified)throw Error('Click unverified. Check the target.');
+             if(!verified)throw Object.assign(Error('Click sent once. Check the target before retrying.'),{reasonCode:'effect_unverified'});
              span?.response();status('Visible change');span?.finish('ok');
-             if(local||direct||i.target)return result('Visible change');
+             if(local||direct||i.target){
+               if(i.target&&!after.nodes.some(n=>matches(i,n)&&n.state===i.desired))throw Error('The setting could not be verified.');
+               return result('Visible change');
+             }
              history.push({action:'click',x:point.x,y:point.y});
              visual=true;
              continue steps;
            }
-           unreadable();
+           throw Object.assign(Error('No supported vision action returned.'),{reasonCode:'vision_invalid_reply'});
          }finally{frame.image=null;frame.thumb.fill(0);ctrl.abort();release()}
        }
        check();span?.planned();span?.type(a.action);
@@ -438,7 +536,19 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
        if(history.slice(-2).every(x=>x.key===key)&&history.length>=2)throw Error('Repeated control. Check the last action.');
        status(a.action);check();span?.dispatch();
        const operation={op:'act',hwnd:bound.hwnd,id:n.id,pattern:a.action,value:i.value,expand:a.expand};const drive=mode==='drive'&&a.action==='Invoke'&&!n.patterns.includes('Invoke')&&!i.folder;
-       const sent=drive?await require('./navigation').click({n,window,signal,origin,request}):await request(operation,gate.issue(action,context,operation));
+       const desk=require('./duraDeskClient');
+       let sent;
+       if(desk.managed()&&!drive&&['Invoke','Select','Toggle'].includes(a.action)&&n.automationId&&n.name){
+         if(!window.active)await desk.windowAction('focus',window);
+         try{
+           sent=await desk.windowAction('invoke',window,{aid:n.automationId,label:n.name,role:n.controlType});
+         }catch(e){
+           // Only fall back if the engine rejected the control before dispatch.
+           if(!['control_not_found','unsupported_control'].includes(e.reasonCode))throw e;
+         }
+       }
+       sent??=drive?await require('./navigation').click({n,window,signal,origin,request}):await request(operation,gate.issue(action,context,operation));
+       status('Verifying result');
        span?.dispatch(sent.at);if(!sent.dispatched)throw Error('Windows did not acknowledge the action');
        if(a.action==='set_range'){
          if(!sent.verified||!Number.isFinite(sent.value))throw Error('Slider value unverified');
@@ -467,12 +577,10 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
          else changed=!!a.expect&&after.nodes.some(x=>norm(x.name)===norm(a.expect)&&!nodes.some(o=>o.id===x.id&&o.name===x.name));
        }
        if(!changed){
-         span?.finish('error');failures=key===last?failures+1:1;last=key;
-         if(failures>=3)throw Error('No UIA progress after three attempts');
-         if(!['ExpandCollapse','Select'].includes(a.action))throw Error('Unverified change. Inspect the app before retrying.');
-         continue;
+         span?.finish('error');
+         throw Object.assign(Error('The action was sent once. Inspect the app before retrying.'),{reasonCode:'effect_unverified'});
        }
-       span?.response();status('Verified '+a.action);span?.finish('ok');failures=0;history.push({action:a.action,key});
+       span?.response();status('Verified '+a.action);span?.finish('ok');history.push({action:a.action,key});
        if(done){
          if(i.expr)return result('Calculator · '+(+i.expr[1]*+i.expr[2]));
          if(i.target){
@@ -493,6 +601,14 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      const error=signal.aborted?'Stopped':awaitingDrive?'Paused: your turn':e.message;
      const d=require('./diagnostics'),trace=d.scope.getStore();
      const reasonCode=awaitingDrive?'wrong_target_window':e.reasonCode||(trace?.reasonCode&&trace.reasonCode!=='allowed'?trace.reasonCode:d.code(error));
+     if(!signal.aborted&&!awaitingDrive&&reasonCode.startsWith('vision_')){
+       const stage=reasonCode==='vision_unverified'?'verify_result':'vision_plan';
+       const windowProcessName=d.processName(bound?.contentProcess||bound?.processName);
+       const message=d.advice[reasonCode];
+       trace?.log?.append('target_stage',{stage,code:reasonCode,windowProcessName});
+       status(message);
+       return {ok:false,stage,code:reasonCode,reasonCode,windowProcessName,error:message,handedBack:true};
+     }
      if(!signal.aborted&&!awaitingDrive&&['target_not_readable','gate_classifier_error'].includes(reasonCode)){
        const key=cmd.desktopApp||cmd.targetApp||i.app;
        const label=require('../config/apps.json')[key]?.label||'the app';
@@ -506,12 +622,12 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      }
      if(!signal.aborted&&!awaitingDrive&&!/^Paused:/.test(error)&&['uia_empty','uia_timeout','wrong_target_window','helper_error','other'].includes(reasonCode)){
        const stage=ready?'dispatch':'uia_snapshot';
-       const info=require('./targetResolver').classify(stage,e,reasonCode);
+       const info={...require('./targetResolver').classify(stage,e,reasonCode),windowProcessName:d.processName(bound?.contentProcess||bound?.processName)};
        const message=d.advice[reasonCode]+' ['+stage+' · '+reasonCode+' · '+info.errorName+']';
        trace?.log?.append('target_stage',info);status(message);
        return {...info,ok:false,error:message,handedBack:true};
      }
-     if(!signal.aborted)status(error);return {ok:false,error,reasonCode,windowProcessName:trace?.windowProcessName||d.processName(bound?.processName),detail:d.advice[reasonCode]};
+     if(!signal.aborted)status(error);return {ok:false,error,awaitingDrive,reasonCode,stage:reasonCode==='stale_plan'?'revalidate_plan':['unverified_input','type_not_delivered','effect_unverified'].includes(reasonCode)?'verify_result':reasonCode==='focus_changed'?'keyboard_target':undefined,windowProcessName:trace?.windowProcessName||d.processName(bound?.contentProcess||bound?.processName),detail:d.advice[reasonCode]};
    }
  }
  async function resume(store,origin,signal){
@@ -530,11 +646,41 @@ function create({memory,root,language,browser,client,guide,kill,enabled,telemetr
      const p=s.postcondition;
      const answer=permission.automatic()?{response:1}:await require('electron').dialog.showMessageBox({message:'OS (Beta) · '+p.target+' '+p.state,buttons:['Cancel','Resume'],defaultId:0,cancelId:0});
      if(answer.response!==1)throw Error('Paused: your turn');
-     await dispatch({text:'turn '+p.state+' '+p.target,lane:'vlm_os',origin},origin,signal);
+     const result=await runDesktop({text:'turn '+p.state+' '+p.target,lane:'vlm_os',origin},origin,signal);
+     if(!result.ok)throw Error(result.error);
    });
    const ok=data.steps.every(s=>['done','skipped_satisfied'].includes(s.status));
    return ok?{ok,detail:'Verified'}:{ok,error:'Paused: your turn'};
  }
- return {resume,dispatch,desktopActions};
+ async function runDesktop(cmd,origin,signal=new AbortController().signal){
+   if(!trusted(origin)||cmd.origin!==origin||cmd.lane!=='vlm_os'||!enabled())return {ok:false,error:'Enable desktop control or finish the private step.'};
+   if(cmd.controlRequest){
+     try{return await controls.run(cmd,origin,signal)}
+     catch(error){
+       controls.clear();
+       const reasonCode=error.reasonCode||'helper_error';
+       const privacy=['privacy_window_blocked','password_element','elevated_window','secure_desktop','otp_or_payment'].includes(reasonCode);
+       const info=privacy?require('./diagnostics').privacy({processName:error.windowProcessName,privacyRuleId:error.privacyRuleId},reasonCode):{};
+       return {...info,ok:false,safety:privacy,error:signal.aborted?'Stopped':error.message,reasonCode,code:reasonCode,
+         stage:error.stage||'control_request',location:'target',windowProcessName:error.windowProcessName};
+     }
+   }
+   if(controls.active())controls.clear();
+   if(cmd.tabs||cmd.skill==='compare_and_doc')return dispatch(cmd,origin,signal);
+   const desk=require('./duraDeskClient');
+   emit('osStatus','Understanding request');
+   try{
+     return await desk.withTask(signal,async combined=>{
+       emit('osStatus','Inspecting desktop');
+       const result=await dispatch(cmd,origin,combined);
+       combined.throwIfAborted();
+       emit('osStatus',result.ok?'Completed':result.clarify?result.error:'Failed · '+result.error);
+       return result;
+     },()=>kill.trigger?.());
+   }catch(error){
+     return {ok:false,error:signal.aborted||error.name==='AbortError'?'Stopped':error.message};
+   }
+ }
+ return {resume,dispatch:runDesktop,desktopActions,numbered:controls.active,clearControls:controls.clear,rememberForeground:controls.rememberForeground};
 }
 module.exports={create,intent,allowed};

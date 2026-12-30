@@ -36,6 +36,7 @@ partial class Program {
    int paused=0;uint tid=0;bool ready=false;
    using var started=new ManualResetEventSlim();
    if(!GetCursorPos(out Pt anchor))throw new InvalidOperationException("Cursor unavailable");
+   var original=anchor;
    long position=Pack(anchor);
    IntPtr Filter(bool key,int code,IntPtr m,IntPtr ptr){
      if(code>=0&&(!key||(int)m is 256 or 260)){
@@ -58,30 +59,46 @@ partial class Program {
    thread.Start();
    try{
      if(!started.Wait(1500)||!ready)throw new InvalidOperationException("Input monitoring unavailable");
-     if(GetForegroundWindow()!=h&&!SetForegroundWindow(h))throw new InvalidOperationException("Windows refused foreground access");
+     bool desktopKey=q.GetProperty("op").GetString()=="desktopKey";
+     if(GetForegroundWindow()!=h&&(desktopKey||!SetForegroundWindow(h)))throw new InvalidOperationException("Windows refused foreground access");
      void CheckInput(){
        if(GetForegroundWindow()!=h||Volatile.Read(ref paused)!=0)throw new InvalidOperationException("Paused: you took over");
      }
+     void RestorePointer(Pt expected){
+       if(Volatile.Read(ref paused)!=0||!GetCursorPos(out var actual)||Pack(actual)!=Pack(expected)||GetForegroundWindow()!=h)return;
+       if(GetSystemMetrics(78)<=0||GetSystemMetrics(79)<=0)return;
+       int Axis(int v,int axis)=>(int)Math.Round((v-GetSystemMetrics(axis)+0.5)*65536/GetSystemMetrics(axis+2));
+       var restore=new INPUT{x=Axis(original.x,76),y=Axis(original.y,77),flags=0xc001};
+       // A failed restore must never cause a retry of the click.
+       SendInput(1,new[]{restore},Marshal.SizeOf<INPUT>());
+     }
      if(action!="click"){
-       var frame=CheckFrame(h,w);
+       var frame=desktopKey?DesktopBounds():CheckFrame(h,w);
        CheckInput();
        if(action=="focus")return new{dispatched=true};
        var arg=q.GetProperty("arg").GetString();
        if(action=="wheel"){
          if(arg is not ("up" or "down"))throw new InvalidOperationException("Invalid scroll");
-         if(!GetCursorPos(out var pt)||GetAncestor(WindowFromPoint(pt),2)!=h){
+         if(!GetCursorPos(out var pt))throw new InvalidOperationException("Cursor unavailable");
+         bool moved=GetAncestor(WindowFromPoint(pt),2)!=h;
+         if(moved){
            int Axis(int v,int axis)=>(int)Math.Round((v-GetSystemMetrics(axis)+0.5)*65536/GetSystemMetrics(axis+2));
            var center=new Pt{x=(frame.left+frame.right)/2,y=(frame.top+frame.bottom)/2};
            if(GetAncestor(WindowFromPoint(center),2)!=h)throw new GuardStop("wrong_target_window");
            CheckInput();
            var centerMove=new INPUT{x=Axis(center.x,76),y=Axis(center.y,77),flags=0xc001};
            if(SendInput(1,new[]{centerMove},Marshal.SizeOf<INPUT>())!=1)throw new InvalidOperationException("Move failed");
+           if(!GetCursorPos(out pt))throw new InvalidOperationException("Cursor unavailable");
+           Interlocked.Exchange(ref position,Pack(pt));
+           Thread.Sleep(100);
            Interlocked.Exchange(ref position,Pack(center));
          }
          CheckInput();
          if(!GetCursorPos(out pt)||GetAncestor(WindowFromPoint(pt),2)!=h)throw new GuardStop("wrong_target_window");
          var wheel=new INPUT{mouse=new MouseData{flags=0x0800,data=unchecked((uint)(arg=="up"?360:-360))}};
-         return new{dispatched=SendInput(1,new[]{wheel},Marshal.SizeOf<INPUT>())==1};
+         var scrolled=SendInput(1,new[]{wheel},Marshal.SizeOf<INPUT>())==1;
+         if(moved)RestorePointer(pt);
+         return new{dispatched=scrolled};
        }
        void SendPair(INPUT down,INPUT up){
          CheckInput();
@@ -89,21 +106,56 @@ partial class Program {
          if(count==1)SendInput(1,new[]{up},Marshal.SizeOf<INPUT>());
          if(count!=2)throw new InvalidOperationException("Windows refused keyboard input");
        }
+       if(desktopKey){
+         if(action!="press"||arg is not ("Win" or "Win+D" or "Alt+Tab")||Info(h).blocked)throw new GuardStop("wrong_target_window");
+         var current=AutomationElement.FocusedElement;
+         if(current!=null)GuardField(current);
+         CheckInput();
+         INPUT Shortcut(int v,bool up)=>new INPUT{type=1,x=v|((int)MapVirtualKeyW((uint)v,0)<<16),y=(v==91?1:0)|(up?2:0)};
+         int modifierKey=arg=="Alt+Tab"?18:91;
+         if(arg=="Win")SendPair(Shortcut(91,false),Shortcut(91,true));
+         else{
+           int next=arg=="Win+D"?68:9;
+           var keys=new[]{Shortcut(modifierKey,false),Shortcut(next,false),Shortcut(next,true),Shortcut(modifierKey,true)};
+           uint count=SendInput(4,keys,Marshal.SizeOf<INPUT>());
+           if(count!=4){
+             if(count==2)SendInput(1,new[]{keys[2]},Marshal.SizeOf<INPUT>());
+             if(count>0)SendInput(1,new[]{keys[3]},Marshal.SizeOf<INPUT>());
+             throw new InvalidOperationException("Incomplete shortcut");
+           }
+         }
+         return new{dispatched=true};
+       }
        var focused=AutomationElement.FocusedElement;
        if(focused==null)throw new GuardStop("wrong_target_window");
        GuardField(focused);
+       void CheckFocus(){
+         CheckInput();
+         if(!q.TryGetProperty("focusId",out var expected)||expected.GetString()!=Id(focused)||
+            !focused.Current.HasKeyboardFocus||!Automation.Compare(focused,AutomationElement.FocusedElement))
+           throw new GuardStop("focus_changed","The intended control lost focus.");
+         var top=focused;
+         for(int i=0;i<MaxTreeDepth&&top!=null;i++){
+           var handle=(IntPtr)top.Current.NativeWindowHandle;
+           if(handle!=0&&GetAncestor(handle,2)==h)return;
+           top=TreeWalker.RawViewWalker.GetParent(top);
+         }
+         throw new GuardStop("wrong_target_window");
+       }
+       CheckFocus();
        if(action=="type"){
          if(string.IsNullOrEmpty(arg)||arg.Length>512||arg.Any(char.IsControl))throw new InvalidOperationException("Invalid text");
          var role=focused.Current.ControlType;
          if(role!=ControlType.Edit&&role!=ControlType.Document&&!focused.TryGetCurrentPattern(ValuePattern.Pattern,out _))
            throw new InvalidOperationException("Focus an editable control first");
+         var before=ReadText(focused);
          foreach(char ch in arg){
            CheckInput();
            if(!focused.Current.HasKeyboardFocus||!Automation.Compare(focused,AutomationElement.FocusedElement))throw new GuardStop("wrong_target_window");
            GuardField(focused);
            SendPair(new INPUT{type=1,x=ch<<16,y=4},new INPUT{type=1,x=ch<<16,y=6});
          }
-         return new{dispatched=true};
+         return VerifyText(focused,before,arg,false,CheckFocus);
        }
        int vk=arg switch{"Esc"=>27,"Home"=>36,"End"=>35,"PageUp"=>33,"PageDown"=>34,"Left"=>37,"Up"=>38,"Right"=>39,"Down"=>40,"Enter"=>13,"Ctrl+F"=>70,"Win"=>91,"Alt+Tab"=>9,_=>0};
        if(vk==0)throw new InvalidOperationException("Unsupported navigation key");
@@ -140,17 +192,21 @@ partial class Program {
      PauseAwareWait(80);Verify();
      if(!GetCursorPos(out var actual)||Math.Abs(actual.x-q.GetProperty("x").GetInt32())>2||Math.Abs(actual.y-q.GetProperty("y").GetInt32())>2||GetAncestor(WindowFromPoint(actual),2)!=h||GetForegroundWindow()!=h||Volatile.Read(ref paused)!=0)throw new InvalidOperationException("Pointer position changed");
      // One atomic pair. Never hold a key or mouse button between calls.
-     var up=new INPUT{flags=4};
-     uint sent=SendInput(2,new[]{new INPUT{flags=2},up},Marshal.SizeOf<INPUT>());
+     bool secondary=q.TryGetProperty("rightClick",out var right)&&right.ValueKind==JsonValueKind.True;
+     bool swapped=(GetSystemMetrics(23)!=0)^secondary;
+     var down=new INPUT{flags=swapped?8u:2u};
+     var up=new INPUT{flags=swapped?16u:4u};
+     uint sent=SendInput(2,new[]{down,up},Marshal.SizeOf<INPUT>());
      if(sent==1)SendInput(1,new[]{up},Marshal.SizeOf<INPUT>());
      if(sent!=2)throw new InvalidOperationException("Windows refused click");
      if(q.TryGetProperty("doubleClick",out var twice)&&twice.GetBoolean()){
        PauseAwareWait(45);Verify();
        if(!GetCursorPos(out var second)||Math.Abs(second.x-actual.x)>2||Math.Abs(second.y-actual.y)>2)throw new GuardStop("wrong_target_window");
-       sent=SendInput(2,new[]{new INPUT{flags=2},up},Marshal.SizeOf<INPUT>());
+       sent=SendInput(2,new[]{down,up},Marshal.SizeOf<INPUT>());
        if(sent==1)SendInput(1,new[]{up},Marshal.SizeOf<INPUT>());
        if(sent!=2)throw new InvalidOperationException("Second click refused");
      }
+     RestorePointer(actual);
      return new{dispatched=true};
    }finally{PostThreadMessageW(tid,18,0,0);thread.Join(500);}
  }

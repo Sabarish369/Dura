@@ -1,0 +1,105 @@
+const assert=require('node:assert/strict');
+const {create,parse}=require('../main/desktopControls');
+const {routeWithApproval}=require('../main/router');
+const gate=require('../main/osGate');
+const origin='user_typed';
+const control=(name,id,state='Off')=>({name,id,automationId:'control'+id,controlType:'CheckBox',rect:[20,Number(id)*40,90,30],enabled:true,patterns:['Toggle'],state});
+const win={hwnd:'31',pid:17293,processName:'NoteTest',contentProcess:'NoteTest',contentPid:17293,className:'test',active:true,displayAffinity:0,visible:true,policyChecked:true,title:'Test window',passwordScanComplete:true};
+let nodes=[control('Option','1'),control('Option','2')];
+let actions=0,confirmations=0,marked=0,deny=false,change=false,covered=false;
+const client={async request(op,signal,token){
+  signal.throwIfAborted();
+  if(op.op==='targets')return {windows:[win]};
+  if(op.op==='tree')return structuredClone({window:win,nodes,target:{hwnd:'31',processName:win.processName}});
+  if(op.op==='visibleBatch')return {ids:covered?[]:op.ids,bounds:{x:0,y:0,width:600,height:400}};
+  if(op.op==='act'){
+    gate.consume(token,op,win);
+    actions++;
+    const n=nodes.find(n=>n.id===op.id);
+    if(!deny)n.state=n.state==='Off'?'On':'Off';
+    return {dispatched:true};
+  }
+  throw Error('Unexpected action');
+}};
+const guide={clear(){},async show(){marked++},async numbers(entries){return entries}};
+const controls=create({client,guide,emit(){},enabled:()=>true,confirm:async()=>{
+  confirmations++;
+  if(change)nodes[0].rect[0]++;
+}});
+const run=(text,signal=new AbortController().signal)=>{
+  const [cmd]=routeWithApproval(text,{origin,desktop:true,numbered:controls.active()});
+  return controls.run(cmd,origin,signal);
+};
+async function main(){
+  assert.equal(parse('Click 2',{numbered:true}).number,2);
+  assert.equal(parse('Click number forty-eight').number,48);
+  assert.equal(parse('Click the Search button in Spotify').target,'spotify');
+  assert.equal(parse('Click a link on this page'),undefined);
+  assert.equal(parse('Click Search',{browserFocused:true}),undefined);
+  assert.equal(routeWithApproval('click number 2',{origin:'web'})[0].lane,'blocked');
+  assert.equal(routeWithApproval('Open WhatsApp and find John',{origin})[0].desktopPlan.kind,'whatsapp');
+  await run('Show numbers');
+  assert(controls.active());
+  await run('Click two');
+  assert.equal(nodes[1].state,'On');
+  assert.equal(confirmations,1);
+  await assert.rejects(run('Click number 2'),/unavailable/);
+  assert.equal(actions,1);
+  await run('Click Option');
+  assert(controls.active());
+  nodes[0].state='On';
+  await assert.rejects(run('Click 1'),/changed/);
+  assert.equal(actions,1);
+  nodes[1].name='Other';
+  await run('Point to Option');
+  assert.equal(marked,2);
+  assert.equal(actions,1);
+  change=true;
+  await assert.rejects(run('Click Option'),/changed/);
+  assert.equal(actions,1);
+  change=false;
+  const stop=new AbortController();
+  stop.abort();
+  await assert.rejects(run('Click Option',stop.signal));
+  assert.equal(actions,1);
+  win.blocked=true;
+  await assert.rejects(run('Show numbers'),/Protected/);
+  win.blocked=false;
+  nodes[0].name='Send';
+  await assert.rejects(run('Click Send'),/separate/);
+  assert.equal(actions,1);
+  nodes[0].name='Option';
+  deny=true;
+  await assert.rejects(run('Click Option'),/sent once/);
+  assert.equal(actions,2);
+  console.log('PASS named and numbered controls, stale targets, privacy, cancellation and no repeat after unverified dispatch');
+  await controls.rememberForeground(new AbortController().signal);
+  win.active=false;
+  await run('Show numbers');
+  assert(controls.active());
+  await run('Hide numbers');
+  await assert.rejects(run('Show numbers'),{reasonCode:'foreground_unavailable',stage:'resolve_window'});
+  await run('Point to Option in NoteTest');
+  assert.equal(actions,2);
+  covered=true;
+  await assert.rejects(run('Click Option in NoteTest'),{reasonCode:'control_covered',stage:'visibility'});
+  assert.equal(actions,2);
+  console.log('PASS remembered foreground, explicit window, no-guess fallback and covered control');
+  const {RunLogManager}=require('../main/runLog');
+  const {mkdtempSync}=require('node:fs');
+  const log=new RunLogManager({dir:mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'dura-controls-'))});
+  for(const [stage,reasonCode] of [['number_lookup','number_unavailable'],['visibility','control_covered'],['verify_result','effect_unverified']]){
+    const id=log.startRun();
+    log.append('user_command',{text:'secret control label',flaggedSensitive:true});
+    log.append('router',{ruleId:'desktop.control.numbers'});
+    log.logToolCall({stage,reasonCode,toolName:'UIA_pick',outcome:'error',error:'secret control label',durationMs:9});
+    log.endRun('failed');
+    const report=await log.buildPreview(id);
+    assert(report.summary.includes(stage)&&report.summary.includes(reasonCode));
+    assert(report.summary.includes('desktop.control.numbers'));
+    assert(!report.summary.includes('secret control label')&&!report.jsonl.includes('secret control label'));
+    assert(!report.summary.includes('[REDACTED:jwt]'));
+  }
+  console.log('PASS stage-specific redacted log verdicts');
+}
+main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>controls.clear());

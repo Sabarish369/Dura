@@ -1,0 +1,106 @@
+/* The pill stays compact. A single sheet opens above it for either actions or activity. */
+#pill.open {
+  width: min(578px, 94vw);
+  height: 56px;
+  padding: 0 10px 0 5px;
+  background: #101010f7;
+  box-shadow: inset 0 0 0 1px #ffffff26, 0 5px 22px #0004;
+}
+#pill.open #status {
+  flex: none;
+  padding: 7px 9px;
+  max-width: 112px;
+  font-size: 12px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+#pill.open #request {
+  margin: 0 9px;
+  padding: 6px 2px;
+  font-size: 14px;
+  letter-spacing: -.2px;
+}
+#pill.open #request:focus-visible { box-shadow: none; }
+#pill.open:focus-within { box-shadow: inset 0 0 0 1px #ffffff52, 0 6px 24px #0004; }
+#pill.open #commands, #pill.open #end { color: #eee; }
+#pill #commands[aria-expanded=true], #pill #status[aria-expanded=true] {
+  background: white;
+  color: #111;
+}
+#pill:has(#pause:not([hidden])) #commands { display: none; }
+#pill:has(#pause:not([hidden])) #end { opacity: 1; }
+#pill:has(#pause:not([hidden])) #pause { opacity: 1; }
+#pill:not(.open) #orb .brandMark { display: block; }
+#pill:not(.open) #orb :is(#wave, #motionGlyph) { display: none; }
+#pill:not(.open) #orb .wordmark { display: inline; }
+#pill:not(.open)[data-motion]:not([data-motion=""]) #orb :is(.brandMark,.wordmark) { display: block; }
+#commandPanel, #routeHint {
+  background: #101010f7;
+  color: #f8f8f8;
+  box-shadow: inset 0 0 0 1px #ffffff22, 0 6px 22px #0003;
+  transform-origin: center bottom;
+  animation: arrive .2s ease-out;
+}
+#commandPanel {
+  width: min(398px, 90vw);
+  padding: 14px 12px 11px;
+  border-radius: 23px;
+  font-size: 13px;
+}
+#commandPanel header { padding: 0 8px 9px; }
+#commandPanel strong { font-size: 15px; font-weight: 600; letter-spacing: -.4px; }
+#commandClose {
+  margin-left: auto;
+  border-radius: 7px;
+  padding: 3px 8px;
+  background: #222;
+  color: #ccc;
+  font-size: 11px;
+}
+#commandRows {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  max-height: min(280px, 43vh);
+}
+#commandRows p { margin: 8px 10px; }
+.commandRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 37px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  text-align: left;
+}
+.commandRow span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commandRow small { color: #bfbfbf; font-size: 11px; flex: none; }
+button.commandRow:is(:hover,:focus-visible,[data-selected=true]) { background: #fff; color:#111; }
+button.commandRow:is(:hover,:focus-visible,[data-selected=true]) small { color:#535353; }
+.commandRow[data-state] { border-radius: 0; border-top: 1px solid #ffffff15; }
+.commandRow[data-state=Working] small, .commandRow[data-state=Verified] small { color: white; }
+.commandRow[data-state=Failed] small { color: white; text-decoration: underline; }
+.windowList { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; padding: 6px 11px; }
+.windowList span { font-size: 12px; overflow-wrap: anywhere; color: #ccc; }
+main:has(#commandPanel:not([hidden])) #osLine { display: none; }
+#commandFoot { color: #aaa; font-size: 11px; padding: 8px 10px 0; }
+#commandFoot:empty { display: none; }
+#routeHint {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 88vw;
+  border-radius: 18px;
+  padding: 7px 14px;
+  font-size: 12px;
+}
+#routeHint strong, #routeHint span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#routeHint strong { font-weight: 600; flex-shrink: 0; max-width: min(410px, 64vw); }
+#request::selection { background: #f4f4f4; color: #101010; }
+#routeHint span { color: #c4c4c4; }
+#pill button:focus-visible, #commandClose:focus-visible { outline: 1px solid white; outline-offset: 1px; }
+body.private :is(#commandPanel,#routeHint) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  #commandPanel, #routeHint { animation: none; }
+}

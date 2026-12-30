@@ -1,6 +1,31 @@
 const {AsyncLocalStorage}=require('async_hooks');
 const scope=new AsyncLocalStorage();
 const advice={
+ vision_no_action:'No safe action was selected. Name the app and the control you want to use.',
+ vision_clarification:'The target is unclear. Name one visible control.',
+ vision_invalid_reply:'The vision planner returned an unsupported action.',
+ vision_unverified:'The screen changed, but Dura could not verify the requested result. Check the app before retrying.',
+ vision_navigation_unavailable:'No accessible control accepted the requested navigation.',
+ vision_target_changed:'The app changed before dispatch. Select the control again.',
+ action_not_authorized:'The proposed action did not match the requested control.',
+
+ existing_text:'The field already contains text. Nothing was overwritten.',
+ ambiguous_control:'Choose one uniquely named control.',
+ invalid_text:'Enter a single line of text.',
+ unverified_input:'Inspect the intended field before retrying.',
+ type_not_delivered:'The target field did not change. Check the app before retrying.',
+ stale_plan:'The screen changed while planning. Review the current window.',
+ focus_changed:'The intended control lost focus. Check the active window.',
+ number_unavailable:'Show numbers again and choose a displayed number.',
+ stale_numbers:'The controls changed. Show numbers again.',
+ foreground_unavailable:'Bring the app forward or name it explicitly.',
+ ambiguous_window:'Bring one matching window forward.',
+ control_not_found:'No matching accessible control. Try Show numbers.',
+ control_covered:'Bring the control into view.',
+ control_changed:'The app changed before the action. Inspect the control again.',
+ overlay_failed:'Could not display the target marker.',
+ effect_unverified:'Check the app before retrying. The action may have already run.',
+ user_stop:'The user stopped the action.',
  helper_start_failed:'Check the Windows helper runtime.',app_not_found:'Check the installed app name.',
  app_crashed:'The app process exited. Open it manually and retry.',
  window_hidden_unrecoverable:'Show the app on this desktop and retry.',
@@ -23,6 +48,13 @@ const advice={
 };
 function code(error='',c={}){
  const w=c.window||c;
+ if(/no verified action available|no verified desktop change/i.test(error))return 'vision_no_action';
+ if(/next target is unclear/i.test(error))return 'vision_clarification';
+ if(/unverified navigation step|no accessible scroll area/i.test(error))return 'vision_navigation_unavailable';
+ if(/screen changed|window changed|target moved|control changed/i.test(error))return 'vision_target_changed';
+ if(/check the app before retrying|uncertain|could not verify/i.test(error))return 'effect_unverified';
+ if(/control not available in this mode|allow cursor control/i.test(error))return 'needs_cursor_control';
+ if(/unrequested key|action mismatch|not authorized/i.test(error))return 'action_not_authorized';
  if(w.secureDesktop||w.isSecureDesktop||/secure desktop/i.test(error))return 'secure_desktop';
  if(w.elevated||w.isElevated||/admin windows/i.test(error))return 'elevated_window';
  if(c.element?.isPassword||w.hasPassword||c.isPassword||/password/i.test(error))return 'password_element';

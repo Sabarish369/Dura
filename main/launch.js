@@ -181,7 +181,7 @@ async function run({cfg,key,action,origin,client,signal,opts,report,spend,discov
    const buttons=['Keep waiting',...(alt?['Try another way']:[]),'Stop'];
    const options={message:facts(),buttons,defaultId:buttons.length-1,cancelId:buttons.length-1,noLink:true};
    try{
-     const r=await bounded(s=>require('electron').dialog.showMessageBox({...options,signal:s}));
+     const r=await bounded(s=>require('./duraDeskClient').withDialog(()=>require('electron').dialog.showMessageBox({...options,signal:s})));
      return buttons[r.response];
    }catch(e){if(signal.aborted)throw e;return 'timeout'}
  }

@@ -15,6 +15,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows privacy monitor compilation failed.' }
 
 $stage = Join-Path $PWD ('dist/build-' + [guid]::NewGuid().ToString('N'))
 $helper = Join-Path $stage 'helper'
+& "$PSScriptRoot/build-duradesk.ps1" -Stage $stage -Portable:$Portable
 & dotnet.exe publish os_helper/DuraUIA.csproj -c Release -r win-x64 --self-contained true -o $helper
 if ($LASTEXITCODE -ne 0) { throw 'Windows accessibility helper compilation failed.' }
 if (!$Portable) {
@@ -28,7 +29,11 @@ Rename-Item "$root\electron.exe" Dura.exe
 $app = Join-Path $root 'resources/app'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 Copy-Item main,config,renderer,preload,vendor,package.json,README.md -Destination $app -Recurse
+& "$PSScriptRoot/stage-pdf.ps1" -Destination $app
 Copy-Item $helper "$app\os_helper" -Recurse
+New-Item -ItemType Directory -Path "$app\duradesk" -Force | Out-Null
+Copy-Item "$stage\DuraDesk" "$app\duradesk\runtime" -Recurse
+Copy-Item duradesk/README.md,duradesk/requirements.txt "$app\duradesk"
 $artifact = Join-Path $PWD 'dist/Dura-Windows-x64.zip'
 & tar.exe -a -cf $artifact -C $stage Dura
 if ($LASTEXITCODE -ne 0) { throw 'ZIP creation failed.' }

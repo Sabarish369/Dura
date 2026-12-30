@@ -36,7 +36,7 @@ function summary(events,id,count){
  const handback=events.findLast(e=>e.status==='HANDED_BACK'&&e.reason);
  const privacy=events.find(e=>e.guardType==='privacy_pause'&&e.reasonCode);
  const reason=privacy&&status!=='completed'?'Privacy pause · '+context(privacy):handback?'Handed back: '+handback.reason:recovery&&status==='completed'?(recovery.recovery==='reindex'?'Recovered after re-index':'Recovered after navigation settled'):paused?.privacyRuleId?context(paused)+'. '+require('./diagnostics').privacy({privacyRuleId:paused.privacyRuleId,processName:paused.windowProcessName},last).detail:
-   issue?.stage?context(issue):last?(repeated>1?'Paused '+repeated+' times for the same reason: ':'Paused: ')+last+'. '+require('./diagnostics').advice[last]:stall?'Model narrated without taking action '+stall.streak+' turns in a row. Goal stopped at turn '+end.turns+'.':issue?'First interruption: '+(issue.guardType||issue.error||issue.toolName):'No repeated narration or tool error detected.';
+   issue?.stage?context(issue)+(require('./diagnostics').advice[issue.reasonCode]?' · '+require('./diagnostics').advice[issue.reasonCode]:''):last?(repeated>1?'Paused '+repeated+' times for the same reason: ':'Paused: ')+last+'. '+require('./diagnostics').advice[last]:stall?'Model narrated without taking action '+stall.streak+' turns in a row. Goal stopped at turn '+end.turns+'.':issue?'First interruption: '+(issue.guardType||issue.error||issue.toolName):'No repeated narration or tool error detected.';
  const md=s=>String(s??'').replace(/[<>]/g,x=>x==='<'?'&lt;':'&gt;').replace(/[|\`]/g,'\\$&').replace(/[\r\n]+/g,' ');
  const lines=['# Verdict','',status+' · '+md(reason),'',issue?'First progress interruption at '+issue.t+' ms.':'No recorded progress interruption.','Redactions and omissions: '+count+'. Review before sharing.','','## Timeline','','Time (ms) | Actor | Event | Outcome','---:|---|---|---'];
  for(const e of events){
@@ -114,6 +114,7 @@ class RunLogManager{
  if(k==='os'&&/^\d+\.\d+\.\d+$/.test(v)){e[k]=v;continue}
  if(['laneOrder','models','signalIds','signals','sensesUsed'].includes(k)&&Array.isArray(v)){e[k]=v.map(clean);continue}
  if(k==='flags'&&typeof v==='object'){e[k]={memory:!!v.memory,vlm_fallback_enabled:!!v.vlm_fallback_enabled,modes:(v.modes||[]).map(clean)};continue}
+ if(k==='ruleId'&&/^[a-zA-Z0-9_.-]{1,80}$/.test(v)){e[k]=v;continue}
  if(k==='reasonCode'&&/^unclassified:[A-Za-z0-9_]+:[A-Za-z]+$/.test(v)){e[k]=v;continue}
  if(type==='target_stage'||['privacyRuleId','location','windowProcessName','stage','code','errno','errorName','reasonCode'].includes(k)){if(/^[a-zA-Z0-9_. -]{1,100}$/.test(v))e[k]=v;continue}
  const text=clean(typeof v==='string'?v:JSON.stringify(v));

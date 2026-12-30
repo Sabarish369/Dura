@@ -36,12 +36,17 @@ function create(kill){
      stat=await fs.stat(target);if(!stat.isFile())throw Error('Choose a regular local executable');
    }
    if(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(target))throw Error('Cannot display target safely');
-   if(!(close&&require('./osPermissions').full())&&await call('--confirm',close?target:'Launch '+target,signal)!=='CONFIRMED')throw Error('Confirmation cancelled or expired');
+   if(await require('./duraDeskClient').withDialog(()=>call('--confirm',close?target:'Launch '+target,signal))!=='CONFIRMED')throw Error('Confirmation cancelled or expired');
    signal.throwIfAborted();
    if(!enabled())throw Error('Paused: your turn');
    if(close){
      if(await call('--close',info.raw,signal)!=='OK')throw Error('Window changed. Close cancelled.');
-     return {ok:true,action:'windowControl',detail:'Close requested'};
+     const desk=require('./duraDeskClient');
+     if(desk.managed())await require('./desktopWorkflow').readBack(async()=>{
+       const list=await desk.execute({action:'list_windows'});
+       return !list.some(w=>w.hwnd===window.hwnd&&w.pid===window.pid);
+     },signal);
+     return {ok:true,action:'windowControl',detail:'Window closed'};
    }
    const now=await fs.stat(target);
    if(now.ino!==stat.ino||now.mtimeMs!==stat.mtimeMs||now.size!==stat.size)throw Error('Executable changed. Launch cancelled.');

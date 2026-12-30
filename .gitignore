@@ -14,6 +14,13 @@ runlogs/
 *.ppn
 *.pv
 dist/
+__pycache__/
+*.pyc
+duradesk/.venv/
+duradesk/runtime/
+duradesk/screenshots/
+main/deskHome.json
+*.beforeDesk
 os_helper/*.xml
 os_helper/*.dat
 os_helper/*.txt

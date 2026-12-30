@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self';style-src 'self' 'unsafe-inline';script-src 'self' 'wasm-unsafe-eval';connect-src 'self' https://*.picovoice.ai;img-src 'self' data:;media-src 'self'"><title>Dura Desktop</title>
-<link rel="stylesheet" href="../vendor/liquid-glass/liquid-glass.css"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="motion.css"></head>
+<link rel="stylesheet" href="../vendor/liquid-glass/liquid-glass.css"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="motion.css"><link rel="stylesheet" href="command.css"><link rel="stylesheet" href="workflows.css"></head>
 <body data-pulse>
 <main>
 <form id="settings" hidden>
@@ -38,6 +38,7 @@
 </form>
 <div id="strip" hidden><div><span id="metrics">Open a page to measure DOM</span></div><div id="trace"></div><div id="backend">Electron · persistent profile</div><div id="modelTrace"></div><div id="connection"></div><div id="download"></div><div id="diagnostic"></div></div>
 <div id="osLine" role="status" hidden></div>
+<div id="desktopShare" role="status" hidden><span id="sharingLabel"></span><button id="stopSharing" type="button">Stop sharing</button></div>
 <aside id="activity" hidden>
 <button id="activityToggle" aria-expanded="false" aria-controls="items">
 <span id="siteBadge" aria-hidden="true"></span>
@@ -47,19 +48,48 @@
 <div id="track"><div></div></div>
 <div id="items" hidden></div></aside>
 <div id="message" role="status" hidden></div>
+<section id="commandPanel" aria-label="Dura commands" hidden>
+  <header>
+    <strong id="commandTitle">Quick actions</strong>
+    <button type="button" id="commandClose" aria-label="Close panel">Esc</button>
+  </header>
+  <button type="button" id="flows">Workflows</button>
+  <div id="commandRows"></div>
+  <footer id="commandFoot"></footer>
+</section>
+<div id="routeHint" role="status" hidden></div>
 <section id="pill">
 <button id="orb" aria-keyshortcuts="Alt+D" aria-label="Start or interrupt Dura"><svg class="brandMark" viewBox="0 0 78 80" aria-hidden="true"><path d="M10 10 H38 A30 30 0 0 1 38 70 H10 Z" fill="none" stroke="currentColor" stroke-width="14" stroke-linejoin="round"/>
     <circle cx="34" cy="40" r="8" fill="currentColor"/></svg><span class="wordmark" aria-hidden="true">dura</span><svg id="motionGlyph" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12"/><path d="m9 16 5 5 10-11"/></svg><div id="wave"></div></button>
-<span id="status">Idle</span><input id="request" placeholder="Ask Dura…" autocomplete="off" spellcheck="false" aria-label="Request">
+<button id="status" type="button" aria-controls="commandPanel" aria-expanded="false" title="Show activity">Idle</button>
+<input id="request" placeholder="Ask Dura…" autocomplete="off" spellcheck="false" aria-label="Request">
+<button id="commands" type="button" class="icon" title="Quick actions · Ctrl+K" aria-label="Quick actions" aria-keyshortcuts="Control+K" aria-controls="commandPanel" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h9M5 18h5M17 17h5m-2.5-2.5v5"/></svg></button>
 <button id="pause" class="icon" hidden title="Pause task" aria-label="Pause task" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button><button id="retryLive" hidden>Retry Live</button><button id="talk" hidden>Talk</button><button class="icon" id="micMute" hidden aria-label="Mute microphone" aria-pressed="false" title="Mute microphone"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/><path class="slash" d="M3 3l18 18"/></svg></button>
 <button class="icon" id="mute" aria-label="No interrupt" title="Block interruptions" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg></button>
 <button class="icon" id="telemetry" title="Telemetry" aria-label="Telemetry" aria-pressed="false" aria-controls="strip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></button>
 <button class="icon" id="gear" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6m5 0h7M3 17h10m5 0h3"/><circle cx="11" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg></button><button class="icon" id="end" aria-label="Stop and collapse" title="Stop and collapse"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
 </section>
 <div id="runIndicator" hidden role="status">Detailed log · Recording</div>
+<section id="setup" hidden aria-label="Set up Dura">
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <button type="button" id="setupClose" aria-label="Close setup">×</button>
+  <div id="setupBody">
+    <div id="setupSteps" aria-hidden="true"></div>
+    <h1 id="setupHeading"></h1>
+    <p id="setupText"></p>
+    <div id="setupFields"></div>
+    <p id="setupError" role="alert"></p>
+    <footer><button id="setupBack" type="button">Back</button><button id="setupNext" type="button"></button></footer>
+  </div>
+</section>
+<section id="workflowPanel" hidden aria-label="Workflows">
+  <header><strong id="flowTitle">Workflows</strong><button type="button" id="flowClose" aria-label="Close workflows">×</button></header>
+  <div id="flowBody"></div>
+  <p id="flowError" role="alert"></p>
+</section>
 <dialog id="runPreview" aria-label="Export run log"><header><strong>Run log</strong><button id="runClose" aria-label="Close preview">×</button></header>
 <select id="runPicker" aria-label="Select a run"></select>
 <p id="runCount"></p><pre id="runText"></pre>
 <footer><button id="runCopy">Copy summary</button><button id="runSave">Save to Desktop</button></footer></dialog>
 </main>
-<script src="../vendor/siriwave/siriwave.umd.js"></script><script src="stateMachine.js"></script><script src="audioEngine.js"></script><script src="wakeWord.js"></script><script src="restRecorder.js"></script><script src="orbUI.js"></script><script src="motion.js"></script><script src="runLogUI.js"></script></body></html>
+<script src="../vendor/siriwave/siriwave.umd.js"></script><script src="stateMachine.js"></script><script src="audioEngine.js"></script><script src="wakeWord.js"></script><script src="restRecorder.js"></script><script src="../vendor/opensky/sky.js"></script><script src="workflows.js"></script><script src="orbUI.js"></script><script src="motion.js"></script><script src="runLogUI.js"></script><script src="command.js"></script></body></html>

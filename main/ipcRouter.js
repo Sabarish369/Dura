@@ -5,7 +5,75 @@ const connect=require('../renderer/liveClient'),fallback=require('../renderer/fa
 module.exports=function router(win,browser,queue,guard,emit){
  browser.windows=new (require('./winControl'))(()=>win&&!win.isDestroyed()?win:null,queue,guard,browser.os);
  const routes=require('./router');
+ const workflows=require('./workflows').attach(queue,win,emit);
+ const workflowCommand=text=>/^(?:please )?(?:open |show |list |run |save |teach |learn |review |cancel )?(?:my )?workflows?(?: .+)?[.!]?$/i.test(text.trim());
+ const pointerCommand=text=>/^point to (?:button|link|tab|textbox|heading|checkbox|menuitem|option) /i.test(text.trim())&&
+   !require('./desktopControls').parse(text,{desktop:browser.os.allowed,browserFocused:!!browser.current?.win?.isFocused?.()});
+ async function point(text){
+   if(queue.pending()||queue.inFlight||busy)throw Error('Finish the current task first.');
+   if(!browser.available(browser.current)||browser.current.privateMode)throw Error('Open a regular browser page first.');
+   const cmd=require('./replay').command(text.trim());
+   const g=queue.start('Point to a visible control');
+   g.pointOnly=true;
+   try{
+     const result=await queue.enqueue(g,{name:'pointAtRole',args:cmd.target});
+     if(!result?.pointed)throw Error(result?.reason||result?.error||'Control unavailable.');
+     g.autoContinue=false;
+     queue.mark('DONE');
+     emit('answer','Highlighted '+cmd.target.name);
+     return {ok:true};
+   }catch(e){if(queue.pending()===g)queue.block(g,e.message);throw e}
+ }
+ const resumeCommand=text=>/^(?:please )?(?:continue|resume) (?:the |my )?checklist[.!]?$/i.test(text.trim());
+ function openFlows(text){
+   text=text.trim().replace(/^please /i,'').replace(/[.!?]$/,'');
+   const learn=text.match(/^(?:teach|learn) workflow(?: (.*))?$/i);
+   if(learn)workflows.teach(learn[1]);
+   if(/^cancel workflow$/i.test(text))workflows.clearTeach();
+   const menu=workflows.menu();
+   emit('workflowMenu',{...menu,command:text});
+   win.show();win.focus();
+   return {ok:true};
+ }
+ async function runChecklist(g){
+   const token=serial,rev=generation;
+   busy=true;
+   try{
+     if(g.replay){
+       live?.close();live=null;
+       clearTimeout(timer);
+       return await require('./replay').run(queue,g,{
+         desktop:(cmd,origin,signal)=>{
+           if(!harness||!browser.os.allowed)throw Error('Enable desktop control in Settings.');
+           return harness.dispatch(cmd,origin,signal);
+         },
+         confirm:async(message,detail,signal)=>{
+           const prompt=await require('electron').dialog.showMessageBox(win,{message,detail,buttons:['Cancel',message.startsWith('Click ')?'Click':'Replace'],defaultId:0,cancelId:0,signal});
+           if(prompt.response!==1)throw Error('Replacement cancelled.');
+         },
+         remember:workflows.remember
+       });
+     }
+     await queue.restoreCheckpoint(g);
+     if(live?.ready){
+       speech='';reset();
+       live.send({realtimeInput:{text:queue.continuation(g)}});
+     }else await queue.plan(g,input=>planStep(input,token));
+     return {ok:true};
+   }catch(error){
+     if(rev!==generation||token!==serial)return {stopped:true};
+     if(queue.pending()===g)queue.block(g,error.message);
+     throw error;
+   }finally{if(token===serial&&rev===generation)busy=false}
+ }
  const runs=browser.runs;runs?.observe(queue);
+ function speechIntent(text){
+   return require('./speechIntent').classify(text,{active:!!queue.pending(),numbered:harness?.numbered(),
+     clarification:!!clarification&&clarification.expires>Date.now()});
+ }
+ function speechNotice(kind){
+   if(kind==='clarify')emit('osStatus','Was that for Dura? Say “Hey Dura” followed by the request.');
+ }
  const store=require('./memory');
  const memory=store.open(app.getPath('userData'),{
    notify:text=>emit('remembered',text),
@@ -26,6 +94,10 @@ module.exports=function router(win,browser,queue,guard,emit){
    return split?{...call,args:{...call.args,splitScreen:true}}:call;
  }
  const harness=browser.osRuntime?require('./osHarness').create({...browser.osRuntime,browser,memory,emit,settings:()=>settings}):null;
+ browser.rememberForeground=async()=>{
+   if(!harness||!browser.os.allowed||guard.locked||queue.pending()||queue.inFlight||win.isFocused())return;
+   try{await harness.rememberForeground(AbortSignal.timeout(350))}catch{}
+ };
  let generation=0;
  async function interrupt(){
    const id=++generation;
@@ -34,7 +106,7 @@ module.exports=function router(win,browser,queue,guard,emit){
    if(!live)serial++;
    checking?.abort();voiceAbort.abort();voiceAbort=new AbortController();
    if(queue.pending())queue.mark('CANCELLED');
-   browser.osRuntime?.guide.clear();
+   harness?.clearControls();
    emit('interrupt');
    if(queue.inFlight){
      emit('osStatus','Stopping current action…');
@@ -45,7 +117,21 @@ module.exports=function router(win,browser,queue,guard,emit){
  }
  const halt=/^(?:please )?(?:stop|cancel|interrupt|abort)(?: (?:the |this |current )*task)?[.!]?$/i;
  if(!browser.testing)void require('./appNames').index().catch(()=>{});
- const routeInput=(text,origin)=>routes.routeWithApproval(text,{origin,memory,activeGoal:queue.pending(),desktop:browser.os.allowed,browserFocused:!!browser.current?.win?.isFocused?.()});
+ let clarification;
+ function routeInput(text,origin){
+   const parts=routes.routeWithApproval(text,{origin,memory,activeGoal:queue.pending(),desktop:browser.os.allowed,browserFocused:!!browser.current?.win?.isFocused?.(),numbered:harness?.numbered()});
+   if(!clarification||clarification.expires<Date.now()||parts[0]?.kind!=='goal'||parts[0].desktopPlan||
+      parts[0].controlRequest||parts[0].direct||parts[0].native||parts[0].desktopApp||parts[0].openInstalled)return parts;
+   const {field,plan}=clarification;
+   const value=text.trim();
+   if(!value||/^(?:open|launch|start|search|find|go to|visit|stop|cancel)\b/i.test(value))return parts;
+   const next={...plan};
+   if(field==='body'){next.message=value;next.needsText=false}
+   else if(field==='recipient')next.recipient=value.replace(/[.!?]$/,'');
+   else if(field==='items')next.content='Shopping list\r\n'+value.split(/,|\band\b/i).map(s=>s.trim()).filter(Boolean).map(s=>'- '+s).join('\r\n');
+   else return parts;
+   return [{origin,text,kind:'goal',lane:'vlm_os',mode:'drive',desktopPlan:next,ruleId:'desktop.clarification'}];
+ }
  const voiceTurn=text=>routeInput(text,'user_voice');
  const typedTurn=text=>routeInput(text,'user_typed');
  function consume(part){
@@ -66,10 +152,16 @@ module.exports=function router(win,browser,queue,guard,emit){
  }
  if(!browser.testing)browser.windows.perform=browser.systemTools.perform;
  async function local(parts,origin){
+   clarification=null;
    let token=serial;
    if(parts.length===1&&parts[0].lane==='assistant'){
      if(guard.locked)return {ok:false,error:'Paused: your turn'};
      const part=parts[0],words=part.text,g={origin,words};
+     if(part.quick){
+       if(part.quick.error)return {ok:false,error:part.quick.error};
+       emit('answer',part.quick.detail);
+       return {ok:true,verified:true,detail:part.quick.detail};
+     }
      if(part.app){
        const value=memory.get('app',part.app);if(!value)return {ok:false,error:'No saved path'};
        await require('electron').dialog.showMessageBox(win,{message:'Saved application path',detail:value,buttons:['OK']});return {ok:true};
@@ -110,7 +202,10 @@ module.exports=function router(win,browser,queue,guard,emit){
    token=serial;
    const rev=generation;busy=true;
    try{
-     if(parts.some(p=>p.activeWindow)&&win.isFocused()){win.blur();await new Promise(r=>setTimeout(r,80))}
+     if(parts.some(p=>p.activeWindow||p.desktopPlan?.current||p.controlRequest)&&win.isFocused()){
+       win.blur();
+       await new Promise(r=>setTimeout(r,80));
+     }
      const outcome=await routes.execute(parts,origin,{queue,harness,valid:()=>rev===generation&&serial===token&&!guard.locked,
        browser:async (text,direct)=>{
          const g=requestGoal(text,origin);
@@ -118,6 +213,7 @@ module.exports=function router(win,browser,queue,guard,emit){
            try{
              const result=await queue.enqueue(g,direct);
              if(result?.ok===false)throw Error(result.error||'Navigation failed');
+             if(workflows.learning()&&browser.current?.wc.getURL()!==direct.args.url)throw Error('The opened site did not match the expected address.');
              return await queue.enqueue(g,{name:'completeGoal',args:{}});
            }catch(error){
              if(g===queue.pending())queue.block(g,error.message);
@@ -127,8 +223,13 @@ module.exports=function router(win,browser,queue,guard,emit){
          await queue.plan(g,input=>planStep(input,token));
          return {done:g.status==='DONE',outcome:g.outcome};
        }});
+     if(rev===generation&&outcome.clarify&&parts[0]?.desktopPlan){
+       clarification={plan:parts[0].desktopPlan,field:outcome.clarify,expires:Date.now()+90000};
+       emit('answer',outcome.error);
+     }
+     if(rev===generation)workflows.record(parts,outcome);
      return rev===generation?outcome:{ok:false,stopped:true};
-   }catch(e){return rev===generation?{ok:false,error:e.message}:{ok:false,stopped:true}}
+   }catch(e){workflows.clearTeach();return rev===generation?{ok:false,error:e.message}:{ok:false,stopped:true}}
    finally{if(token===serial&&rev===generation)busy=false}
  }
  const file=path.join(app.getPath('userData'),'preferences.json');
@@ -191,7 +292,69 @@ module.exports=function router(win,browser,queue,guard,emit){
  }
  let startInput=()=>{};
  let live,serial=0,timer,processing=Promise.resolve(),speech='',busy=false;
+ let desktopSession=null;
+ const desktopLive=require('./desktopLive');
+ const desktopCommands=require('./liveDesktopCommands');
+ async function autoDesktop(parts,origin){
+   if(!browser.osRuntime||workflows.learning()||harness?.numbered()||queue.pending()||queue.inFlight||busy||checking)return;
+   const session=desktopCommands.automatic(parts,settings);
+   if(!session)return;
+   if(session.launch){
+     const launch=routeInput('open '+session.launch,origin);
+     if(launch.length!==1||launch[0].lane!=='vlm_os'||launch[0].confirm||launch[0].error||
+       !(launch[0].desktopApp||launch[0].openInstalled||launch[0].native&&launch[0].action==='launchApp'))return;
+     const result=await local(launch,origin);
+     if(!result.ok)return result;
+   }
+   return shareWindow({...session,monitor:true},origin);
+ }
+ async function shareWindow(session,origin){
+   if(!browser.osRuntime||!settings.desktop||settings.mode!=='live'||!settings.geminiApiKey)throw Error('Enable desktop control and connect Gemini Live in Settings.');
+   if(settings.cloudScreenshotsEnabled===false)throw Error('Window sharing is disabled in Settings.');
+   if(queue.pending()||queue.inFlight||busy||checking)throw Error('Finish the current task before sharing a window.');
+   if(browser.current?.privateMode||guard.locked)throw Error('Finish the private step before sharing.');
+   stop();
+   const beforeShare=generation;
+   if(win.isFocused()){
+     win.blur();
+     await new Promise(resolve=>setTimeout(resolve,80));
+   }
+   if(beforeShare!==generation||guard.locked||queue.pending()||busy)throw Error('Desktop control paused.');
+   runs?.begin('Desktop Live',origin,[{lane:'vlm_os',ruleId:session.monitor?'desktop.live.monitor':'desktop.live.window',controlRequest:true,liveDesktop:true}],settings,memory);
+   const g=queue.start('Live desktop session',{lane:'os'});
+   const signal=g.controller.signal;
+   const engine=session.monitor?require('./desktopMonitor'):desktopLive;
+   const controller=engine.create({...browser.osRuntime,settings:()=>settings,emit,signal,origin,session,
+     enabled:()=>browser.osRuntime.enabled()&&!guard.locked&&settings.mode==='live'&&settings.desktop&&!browser.current?.privateMode,
+     dispatchApp:async(text,actionSignal)=>{
+       const cmd=routeInput(text.replace(/^switch to /i,'open '),origin);
+       const part=cmd[0];
+       if(cmd.length!==1||part.lane!=='vlm_os'||part.confirm||part.error||!(part.desktopApp||part.openInstalled||part.native&&part.action==='launchApp'))throw Error('Name an installed desktop application.');
+       const result=await harness.dispatch(part,origin,actionSignal);
+       if(!result.ok)throw Error(result.error||'Unable to open this application.');
+       return result;
+     }});
+   const sharing=require('./desktopLiveSession').create({controller,session,signal,settings:()=>settings,emit,log:runs?.log,
+     finish:message=>{
+       if(desktopSession!==sharing)return;
+       stop();
+       emit('osStatus',message);
+     }});
+   desktopSession=live=sharing;
+   try{
+     await sharing.begin();
+     return {ok:true};
+   }catch(error){
+     if(desktopSession===sharing)stop();
+     throw error;
+   }
+ }
  function stop(){
+   desktopSession?.close();desktopSession=null;
+   workflows.clearTeach();
+   harness?.clearControls();
+   clarification=null;
+   require('./duraDeskClient').stop();
    audit.kill();runs?.finish("stopped");
    generation++;browser.osRuntime?.guide.clear();
    voiceAbort.abort();voiceAbort=new AbortController();
@@ -242,7 +405,6 @@ module.exports=function router(win,browser,queue,guard,emit){
    if(!queue.pending())stop();else {serial++;clearTimeout(timer)}
    if(!settings.geminiApiKey)throw Error('Add a Gemini key in settings');
    const token=serial;
-   const priorGoal=queue.pending()?null:queue.currentGoal;
    let cycle=0,recovering=!!queue.pending(),revision=0;
 const {action,refusal}=require('../renderer/actionIntent');
    const attempts=new WeakMap();
@@ -293,7 +455,9 @@ const {action,refusal}=require('../renderer/actionIntent');
    function preserve(){
      clearTurn();
      clearTimeout(timer);cycle++;
-     if(speech.trim()&&voiceTurn(speech).some(p=>p.direct||p.lane!=='browser')){
+     if(speech.trim()&&speechIntent(speech)!=='accept'){
+       speechNotice(speechIntent(speech));
+     }else if(speech.trim()&&voiceTurn(speech).some(p=>p.direct||p.lane!=='browser')){
        emit('osStatus','Voice interrupted. Repeat the command.');
      }else if(speech.trim()&&!queue.pending())queue.start(speech.trim());
      else if(policy.isUpdate(queue.pending(),speech.trim()))queue.amend(speech.trim());
@@ -365,8 +529,9 @@ const {action,refusal}=require('../renderer/actionIntent');
      if(content?.inputTranscription?.text){
        if(!speech){desktopReply=false;inputEpoch++}
        speech+=content.inputTranscription.text;
-       actionTurn=action(speech)||voiceTurn(speech).some(p=>p.direct||p.lane!=='browser');
-       if(browser.research){
+       const addressed=speechIntent(speech)==='accept';
+       actionTurn=!addressed||action(speech)||voiceTurn(speech).some(p=>p.direct||p.lane!=='browser');
+       if(addressed&&browser.research){
          browser.research.feed(speech);
          steering=!!browser.research.command;
        }
@@ -383,17 +548,61 @@ const {action,refusal}=require('../renderer/actionIntent');
      }
      if((msg.toolCall||content?.turnComplete)&&speech.trim()){
        if(halt.test(speech.trim())){stop();emit('emergencyStop','Stopped');return}
+       const intent=speechIntent(speech);
+       if(intent!=='accept'){
+         desktopReply=!content?.turnComplete;
+         speech='';clearTurn();emit('interrupt');
+         speechNotice(intent);
+         if(msg.toolCall&&live?.ready)live.send({toolResponse:{functionResponses:msg.toolCall.functionCalls.map(({id,name})=>({id,name,response:{ok:false,local:true,stop:true}}))}});
+         return;
+       }
+       const monitor=desktopLive.monitorRequest(speech);
+       if(monitor){
+         speech='';clearTurn();emit('interrupt');
+         shareWindow(monitor,'user_voice').catch(err=>emit('problem',err.message));
+         return;
+       }
+       if(desktopLive.screenRequest(speech)){
+         stop();emit('problem',desktopLive.screenHint);return;
+       }
+       const share=desktopLive.parse(speech);
+       if(share){
+         speech='';clearTurn();emit('interrupt');
+         shareWindow(share,'user_voice').catch(err=>emit('problem',err.message));
+         return;
+       }
        if(runs?.command(speech)){
          desktopReply=!content?.turnComplete;speech='';clearTurn();emit('interrupt');
          if(msg.toolCall)live.send({toolResponse:{functionResponses:msg.toolCall.functionCalls.map(({id,name})=>({id,name,response:{local:true,stop:true}}))}});
          return;
        }
+       if(workflowCommand(speech)||resumeCommand(speech)||pointerCommand(speech)){
+         const command=speech.trim();
+         desktopReply=!content?.turnComplete;speech='';clearTurn();emit('interrupt');
+         if(msg.toolCall&&live?.ready)live.send({toolResponse:{functionResponses:msg.toolCall.functionCalls.map(({id,name})=>({id,name,response:{local:true,stop:true}}))}});
+         try{
+           if(pointerCommand(command))point(command).catch(e=>emit('problem',e.message));
+           else if(workflowCommand(command))openFlows(command);
+           else if(!queue.pending()&&!busy&&!queue.inFlight)runChecklist(queue.resume()).catch(e=>emit('problem',e.message));
+           else emit('osStatus','A task is already running.');
+         }catch(e){emit('problem',e.message)}
+         return;
+       }
        const parts=voiceTurn(speech);
+       if(!queue.pending()&&!busy&&!checking&&!queue.inFlight&&!workflows.learning()&&!harness?.numbered()&&browser.osRuntime&&desktopCommands.automatic(parts,settings)){
+         speech='';clearTurn();emit('interrupt');
+         autoDesktop(parts,'user_voice').then(outcome=>{if(outcome?.error)emit('problem',outcome.error)}).catch(err=>emit('problem',err.message));
+         return;
+       }
        const handled=consume(parts[0]);
        if(handled){
          desktopReply=!content?.turnComplete;speech='';clearTurn();emit('interrupt');
          if(msg.toolCall&&live?.ready)live.send({toolResponse:{functionResponses:msg.toolCall.functionCalls.map(({id,name})=>({id,name,response:{local:true,stop:true}}))}});
          return;
+       }
+       if(workflows.learning()&&!parts.every(p=>p.direct||p.desktopApp||p.desktopPlan||p.native)){
+         workflows.clearTeach();
+         emit('problem','Teaching ended. Review only supported local actions.');
        }
        if(!policy.isUpdate(queue.pending(),speech.trim()))runs?.begin(speech.trim(),'user_voice',parts,settings,memory);
        if(queue.pending()&&!policy.isUpdate(queue.pending(),speech.trim())&&(parts.some(x=>x.direct||x.lane!=='browser')||action(speech.trim()))){
@@ -426,6 +635,12 @@ const {action,refusal}=require('../renderer/actionIntent');
        }
      }
      if(msg.toolCall){
+       if(!speech.trim()&&!queue.pending()){
+         desktopReply=!content?.turnComplete;
+         clearTurn();emit('interrupt');speechNotice('clarify');
+         if(live?.ready)live.send({toolResponse:{functionResponses:msg.toolCall.functionCalls.map(({id,name})=>({id,name,response:{ok:false,local:true,stop:true}}))}});
+         return;
+       }
        const toolText=spoken;called=true;audio=[];
        const calls=msg.toolCall.functionCalls,idCycle=cycle,request=speech.trim();
        if(policy.isUpdate(queue.pending(),request)){queue.amend(request);speech=''}
@@ -437,7 +652,8 @@ const {action,refusal}=require('../renderer/actionIntent');
          let privacy=false;
          try{
            if(token!==serial||idCycle!==cycle||guard.locked)return;
-           const g=request?requestGoal(request):queue.currentGoal&&queue.currentGoal!==priorGoal?queue.currentGoal:queue.start('Continue the current voice request');
+           const g=request?requestGoal(request):queue.pending();
+         if(!g)return;
          audit.turn(g,toolText,!!calls.length);
          g.idleTurns=0;
          for(const [index,call] of calls.entries()){
@@ -550,7 +766,7 @@ const {action,refusal}=require('../renderer/actionIntent');
      if(op==='stop'){stop();return}
      if(op==='undoMemory'&&!guard.locked)return memory.undo();
      if(op==='settings')return publicSettings();
-     if(op==='pauseGoal'&&!guard.locked)return queue.pauseGoal(data);
+     if(op==='pauseGoal'&&!guard.locked){if(desktopSession){stop();return {ok:true,stopped:true}}return queue.pauseGoal(data)}
      if(op==='taskList'&&!guard.locked)return queue.pending()?.tasks||[];
      if(op==='session'){
        const g=queue.getActiveGoal();
@@ -558,6 +774,31 @@ const {action,refusal}=require('../renderer/actionIntent');
        return {id:g.id,status:g.status,paused:!!g.paused,task:queue.remaining(g)||null,total:g.tasks.length,live:!!live,ready:!!live?.ready,mode:recoveryMode||settings.mode};
      }
      if(guard.locked)throw Error('Privacy pause');
+     if(op==='reviewPlan')return workflows.respond(data);
+     if(op==='renumber')return await workflows.renumber(data);
+     if(op==='workflowMenu')return openFlows('');
+     if(op==='teachWorkflow')return {ok:true,draft:workflows.teach(data)};
+     if(op==='cancelTeach'){workflows.clearTeach();return {ok:true}}
+     if(op==='saveSequence')return workflows.saveSequence(data);
+     if(op==='saveWorkflow')return workflows.save(data);
+     if(op==='removeWorkflow')return workflows.remove(data);
+     if(op==='discardChecklist')return workflows.discard(data);
+     if(op==='runWorkflow'){
+       if(!data?.sequence&&!settings.geminiApiKey&&settings.mode!=='ollama')throw Error('Connect a model in Settings first.');
+       if(busy||queue.inFlight)throw Error('Finish the active task first.');
+       return await runChecklist(workflows.start(data));
+     }
+     if(op==='previewRequest'){
+       if(typeof data!=='string'||data.length>1200||!data.trim())return [];
+       if(desktopLive.monitorRequest(data))return [{label:'Desktop Live',hint:'Share all displays with Gemini Live'}];
+       if(desktopLive.screenRequest(data))return [{label:'Choose an app',hint:'Watch Calculator live'}];
+       const share=desktopLive.parse(data);
+       if(share)return [{label:share.control?'Live control':'Watch window',hint:share.target+' · Share with Gemini Live'}];
+       const parts=typedTurn(data);
+       const auto=!harness?.numbered()&&desktopCommands.automatic(parts,settings);
+       if(auto)return [{label:'Desktop Live',hint:'Share all displays with Gemini Live'}];
+       return parts.map(require('./quickActions').describe);
+     }
      if(['openFile','wingetInstall','sendKeys'].includes(op))return await browser.windows.perform(op,data);
      if(op==='quota')return await require('electron').shell.openExternal('https://aistudio.google.com/rate-limit');
      if(op==='resetLive'){order.reset();return true}
@@ -597,7 +838,7 @@ const {action,refusal}=require('../renderer/actionIntent');
        if(await browser.sensitive()){guard.set(true,'browser_sensitive');return}
        await browser.page('getPageContext');return;
      }
-     if(op==='start'){if(busy||queue.inFlight)await interrupt();begin(data);return}
+     if(op==='start'){if(desktopSession)return;if(busy||queue.inFlight)await interrupt();begin(data);return}
      if(op==='holdResearch'){
        if(browser.research)browser.research.hold=data?Date.now()+30000:0;
        return !!browser.research;
@@ -614,6 +855,21 @@ const {action,refusal}=require('../renderer/actionIntent');
      if(op==='text'){
        if(!data?.trim())return;
        if(halt.test(data.trim())){stop();emit('emergencyStop','Stopped');return {ok:true,stopped:true}}
+       if(fromMic){
+         const intent=speechIntent(data);
+         if(intent!=='accept'){speechNotice(intent);return {ignored:true}}
+       }
+       if(desktopSession){
+         if(require('./desktopLiveSession').stopPattern.test(data.trim())){stop();emit('osStatus','Stopped sharing');return {ok:true,stopped:true}}
+         const next=desktopLive.parse(data);
+         const outside=/^(?:open|launch|start|visit|go to|navigate to|send|draft|compose|prepare|research|compare|look up|find my|close tabs)\b/i.test(data.trim());
+         if(next||outside&&!desktopSession.handles(data)||desktopLive.screenRequest(data)||desktopLive.monitorRequest(data))stop();
+         else{
+           if(!desktopSession.ready)throw Error('Wait for desktop Live to connect.');
+           desktopSession.input(data,!fromMic);
+           return {ok:true};
+         }
+       }
        if(browser.research&&require('./research').steer(data)){browser.research.feed(data);return {steering:true}}
        const replacement=/^(?:stop|cancel|interrupt)(?: (?:this|that|the current)(?: task)?)?(?:,? (?:and |then )?|,\s*)/i;
        if(replacement.test(data)&&queue.pending()){
@@ -621,10 +877,30 @@ const {action,refusal}=require('../renderer/actionIntent');
          data=data.replace(replacement,'').trim();
          if(!data)return {stopped:true};
        }
+       const monitor=desktopLive.monitorRequest(data);
+       if(monitor)return await shareWindow(monitor,fromMic?'user_voice':'user_typed');
+       if(desktopLive.screenRequest(data)){
+         emit('problem',desktopLive.screenHint);return {clarify:true};
+       }
+       const share=desktopLive.parse(data);
+       if(share)return await shareWindow(share,fromMic?'user_voice':'user_typed');
        if(runs?.command(data))return {ok:true};
+       if(pointerCommand(data))return await point(data);
+       if(workflowCommand(data))return openFlows(data.trim());
+       if(resumeCommand(data)){
+         if(queue.pending()||busy||queue.inFlight)throw Error('A task is already running.');
+         if(!queue.taskStore?.load()?.replay&&!settings.geminiApiKey&&settings.mode!=='ollama')throw Error('Connect a model in Settings first.');
+         return await runChecklist(queue.resume());
+       }
        const parts=fromMic?voiceTurn(data):typedTurn(data);
        const handled=consume(parts[0]);if(handled)return handled;
        const origin=parts[0].origin;
+       const automatic=await autoDesktop(parts,origin);
+       if(automatic)return automatic;
+       if(workflows.learning()&&!parts.every(p=>p.direct||p.desktopApp||p.desktopPlan||p.native)){
+         workflows.clearTeach();
+         throw Error('Teaching ended. Use supported local actions or edit steps in Workflows.');
+       }
        if(!policy.isUpdate(queue.pending(),data))runs?.begin(data,origin,parts,settings,memory);
        if(parts.some(x=>x.direct||x.lane!=='browser')){
          startInput('');const result=await local(parts,origin);
@@ -650,11 +926,14 @@ const {action,refusal}=require('../renderer/actionIntent');
  });
  ipcMain.on('pcm',(e,data,active)=>{
    if(queue.pending()?.paused||browser.aiWait||win.isDestroyed()||e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame||guard.locked||!live||typeof data!=='string'||data.length>5000)return;
-   if(active&&live.ready)reset();
+   if(active&&live.ready&&!desktopSession)reset();
    live.send({realtimeInput:{audio:{data,mimeType:'audio/pcm;rate=16000'}}});
  });
+ win.webContents.on('did-start-loading',()=>{if(desktopSession)stop()});
  win.webContents.on('render-process-gone',(_,details)=>{
    console.error('Dura overlay exited',details);
+   if(desktopSession)stop();
+   if(workflows.current())queue.mark('CANCELLED');
    if(!win.isDestroyed()&&!app.isQuitting)setTimeout(()=>{if(!win.isDestroyed()&&!app.isQuitting)win.webContents.reload()},350);
  });
  return stop;

@@ -2,7 +2,7 @@ const norm=v=>String(v).toLowerCase().replace(/[^\p{L}\d]+/gu,' ').trim();
 
 const writes=new Set(['pasteIntoGoogleDoc','pasteStructuredToDoc','copyAndPasteToDoc','insertTableToDoc','appendRowToDocTable','addColumnToDocTable','copyLastAiAnswerAndPasteToDoc','editDocSnippet','commentOnDocText','commentOnDocTexts']);
 function requirements(g){
- const text=(g.originalInstruction||g.instruction).trim();
+ const text=(g.originalInstruction||g.instruction||'').trim();
  const count=text.match(/\b(?:all|each of|compare|research|process|check|find|review|for|the)\s+(\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:different |listed )?(?:items?|laptops?|colleges?|products?|universities|schools?|models?|entries|companies|rows?|tasks?|sites?)\b/i);
  const expected=count?Number(count[1])||['zero','one','two','three','four','five','six','seven','eight','nine','ten'].indexOf(count[1].toLowerCase()):0;
  const list=(text.includes('\n')?text:/\b(each|all|every|list)\b/i.test(text)?g.sourceList||'':'').split(/\r?\n/).filter(x=>/^\s*(?:[-*•]|\d+[.)])\s+/.test(x)).map(x=>x.replace(/^\s*(?:[-*•]|\d+[.)])\s+/,'').trim());

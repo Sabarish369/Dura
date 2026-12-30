@@ -56,7 +56,7 @@ app.whenReady().then(async()=>{
  const guide=require('./osOverlay').overlay();
  emergency=require('./killSwitch').create({shortcuts:globalShortcut,key:require('../config/os_privacy.json').killHotkey,stop:()=>{runs.kill();stop?.()},clearOverlay:guide.clear,emit});
  browser.desktopActions=require('./desktopActions').create({enabled,native:require('./osNative').create(emergency),telemetry:require('./osTelemetry').logger(app.getPath('userData'),true),bridge:require('./osBridge').bridge({enabled}),blur:()=>{if(win.isFocused())win.blur()}});
- browser.osRuntime={root:app.getPath("userData"),language:app.getSystemLocale(),guide,enabled,desktopActions:browser.desktopActions,openSettings:uri=>{if(!/^ms-settings:[a-z0-9-]*$/i.test(uri))throw Error('Invalid settings URI');return require('electron').shell.openExternal(uri)},kill:emergency,telemetry:require('./osTelemetry').logger(app.getPath('userData'),true),client:require('./osClient').client(emergency,()=>{emergency.trigger();emit('osStatus','Paused: you took over')})};
+ browser.osRuntime={root:app.getPath("userData"),language:app.getSystemLocale(),guide,enabled,desktopActions:browser.desktopActions,openSettings:uri=>{if(!/^ms-settings:[a-z0-9-]*$/i.test(uri))throw Error('Invalid settings URI');return require('./duraDeskClient').launch(uri)},kill:emergency,telemetry:require('./osTelemetry').logger(app.getPath('userData'),true),client:require('./osClient').client(emergency,()=>{emergency.trigger();emit('osStatus','Paused: you took over')})};
  // Model tool calls never carry trusted input provenance.
  browser.systemTools={perform:async()=>{throw Error(require('./osGate').check({},'untrusted').error)}};
  const queue=new Queue(browser,emit,()=>guard?.locked);
@@ -64,6 +64,7 @@ app.whenReady().then(async()=>{
  if(!test)queue.taskStore=require('./taskStore');
  win=new BrowserWindow({width:690,height:680,transparent:true,frame:false,show:false,resizable:false,alwaysOnTop:true,skipTaskbar:false,title:'Dura Desktop',webPreferences:{preload:path.join(__dirname,'../preload/preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
  win.setAlwaysOnTop(true,'floating');
+ if(process.platform==='win32')win.setContentProtection(true);
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
  win.webContents.on('will-navigate',event=>event.preventDefault());
  session.defaultSession.setPermissionCheckHandler((wc,p,origin,d)=>wc===win.webContents&&['media','audioCapture'].includes(p)&&d?.mediaType!=='video');
@@ -100,6 +101,8 @@ app.whenReady().then(async()=>{
    last=Date.now();
    if(!await guard.check()||guard.locked||win.isDestroyed())return;
    if(!test){
+     await browser.rememberForeground?.();
+     if(win.isDestroyed()||guard.locked)return;
      if(win.isMinimized())win.restore();
      win.setIgnoreMouseEvents(false);ignoring=false;win.show();win.focus();win.webContents.focus();
    }
@@ -117,11 +120,13 @@ app.whenReady().then(async()=>{
    if(!ok&&!test)setTimeout(register,10000).unref();
  }
  register();
+ if(!test)globalShortcut.register('F12',()=>emergency.trigger());
  if(test)return require('./selftest')(browser,queue,guard,win);
  if(!guard.locked)win.showInactive();else emit('privacy',true);
  win.on('closed',()=>{if(!app.isQuitting)app.quit()});
 }).catch(e=>{console.error(e);app.exit(1)});
 app.on('before-quit',event=>{
+ require('./duraDeskClient').close();
  if(managed?.remote&&!managed.closing){
    event.preventDefault();app.isQuitting=true;stop?.();guard?.close();
    managed.shutdown().finally(()=>app.quit());return;

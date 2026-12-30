@@ -65,16 +65,23 @@ async function input({cmd,snapshot,signal,request,origin,text}){
    if(!arg||arg.length>512||!text.includes(arg)||!/(?:type|enter|write|search|find|look up|filter|message)\b/i.test(text))throw Error('Only text supplied in the request can be typed.');
  }else if(wheel){
    if(!['up','down'].includes(arg))throw Error('Invalid scroll direction');
- }else if(arg==='Enter'&&(!/\b(?:enter|search|find|look up|open|send|submit|select|confirm)\b/i.test(text)||require('./osPermissions').needsReview(text))){
+ }else if(arg==='Enter'&&(/whatsapp|discord|telegram|slack|outlook|teams/i.test(window.contentProcess||window.processName)||!/\b(?:enter|search|find|look up|open|select)\b/i.test(text)||require('./osPermissions').needsReview(text))){
    throw Error('Confirm the requested keyboard action.');
  }else if(['Win','Alt+Tab'].includes(arg)&&!(/\b(?:start menu|windows key|win key|alt\s*\+?\s*tab|switch (?:apps|windows))\b/i.test(text))){
    throw Error('Window switching requires an explicit request.');
  }
- const element={id:window.hwnd,name:window.processName,automationId:'',controlType:'Window',enabled:true};
- const ctx={origin,lane:'vlm_os',window,element,authorized:true,mode:'drive',goal:signal,userValue:typing?arg:undefined};
+ const keyboard=!wheel;
+ const focused=keyboard?snapshot.nodes?.filter(n=>n.focused&&n.enabled):[];
+ if(keyboard&&(!window.active||focused?.length!==1))throw Object.assign(Error('Focus the intended control first.'),{reasonCode:'focus_changed'});
+ const field=focused?.[0];
+ if(typing&&!['Edit','Document'].includes(field.controlType))throw Error('Focus an editable field first.');
+ const element=field||{id:window.hwnd,name:window.processName,automationId:'',controlType:'Window',enabled:true};
+ const ctx={origin,lane:'vlm_os',window,element,authorized:true,mode:'drive',goal:signal,userValue:typing?arg:undefined,focusId:field?.id};
  const a={action:wheel?'wheel':typing?'type':'press',id:element.id,arg};
- const op={op:'drive',...a,name:element.name,automationId:'',hwnd:window.hwnd,threshold:4};
+ const op={op:'drive',...a,name:element.name,automationId:element.automationId,hwnd:window.hwnd,threshold:4,focusId:field?.id};
  if(!await gate.requestDrive(signal))throw Error('Stopped');
- return (await request(op,gate.issue(a,ctx,op))).dispatched;
+ const sent=await request(op,gate.issue(a,ctx,op));
+ if(typing&&sent.verified!==true)throw Object.assign(Error('The intended field did not confirm the text. Inspect before retrying.'),{reasonCode:sent.reasonCode||'unverified_input'});
+ return sent.dispatched;
 }
 module.exports={shellOnly,resolve,context,settle,input};

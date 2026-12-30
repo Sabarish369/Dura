@@ -96,7 +96,7 @@ partial class Program {
    var timer=Stopwatch.StartNew();
    int count=0;
    void Visit(A node,int depth){
-     if(depth>8||++count>500||timer.ElapsedMilliseconds>400)throw new GuardStop("target_not_readable");
+     if(depth>MaxTreeDepth||++count>500||timer.ElapsedMilliseconds>400)throw new GuardStop("target_not_readable");
      if(node.Current.IsPassword)throw new GuardStop("password_element");
      var walker=TreeWalker.RawViewWalker;
      for(var c=walker.GetFirstChild(node);c!=null;c=walker.GetNextSibling(c))Visit(c,depth+1);
@@ -109,6 +109,15 @@ partial class Program {
    if(op=="clock")return new {frequency=Stopwatch.Frequency};
    var desktop=OpenInputDesktop(0,false,1);if(desktop==0)throw new GuardStop("secure_desktop","Can't control admin windows. Your turn.");
    CloseDesktop(desktop);
+   if(op=="desktopFrame")return DesktopFrame();
+   if(op=="desktopKey"){
+     var hDesk=GetForegroundWindow();
+     var active=Info(hDesk);
+     if(active.blocked||active.hwnd!=q.GetProperty("target").GetString()||active.pid!=q.GetProperty("pid").GetInt32())throw new GuardStop("wrong_target_window");
+     Protect(A.FromHandle(hDesk));
+     return Drive(hDesk,active,q);
+   }
+   if(op=="desktopPoint"||op=="desktopInvoke")return DesktopPoint(q,op=="desktopInvoke");
    if(op=="targets")return Targets(q);
    if(op=="launchRepair")return LaunchRepair(q);
    if(op=="list"){
@@ -141,6 +150,23 @@ partial class Program {
    if(op=="drive" && bound!=null && bound.pid==w.pid && bound.title==w.title && bound.hwnd==w.hwnd)return Drive(h,w,q);
    if(op=="point" && bound!=null && bound.pid==w.pid && bound.title==w.title && bound.hwnd==w.hwnd)return PointInfo(h,w,q);
    if(op=="capture" && bound!=null && bound.pid==w.pid && bound.title==w.title && bound.hwnd==w.hwnd)return Capture(h,w,q.GetProperty("width").GetInt32(),q);
+   bool pinned=q.TryGetProperty("pinned",out var pinnedFlag)&&pinnedFlag.ValueKind==JsonValueKind.True;
+   if(op=="visibleBatch"){
+     if(bound==null||w.hwnd!=bound.hwnd||w.pid!=bound.pid||w.title!=bound.title||(!w.active&&!pinned))throw new GuardStop("wrong_target_window");
+     var ids=q.GetProperty("ids");
+     if(ids.GetArrayLength()>500)throw new InvalidOperationException("Too many controls");
+     var box=CheckFrame(h,w);
+     var visible=new List<string>();
+     foreach(var item in ids.EnumerateArray()){
+       var id=item.GetString();
+       if(id==null||!cache.TryGetValue(id,out var entry))continue;
+       var r=entry.data.rect;
+       if(r.Length!=4||!entry.data.enabled)continue;
+       var pt=new Pt{x=(int)(r[0]+r[2]/2),y=(int)(r[1]+r[3]/2)};
+       if(pt.x>=box.left&&pt.x<box.right&&pt.y>=box.top&&pt.y<box.bottom&&GetAncestor(WindowFromPoint(pt),2)==h)visible.Add(id);
+     }
+     return new {ids=visible,bounds=new{x=box.left,y=box.top,width=box.right-box.left,height=box.bottom-box.top,space="physical"}};
+   }
    if(bound==null||w.pid!=bound.pid||w.hwnd!=bound.hwnd||w.title!=bound.title||!cache.TryGetValue(q.GetProperty("id").GetString(),out var hit))
      throw new InvalidOperationException("Window changed. Inspect again.");
    var target=hit.el;var current=Read(target);
@@ -163,6 +189,17 @@ partial class Program {
    if(op!="act")throw new InvalidOperationException("Unknown UIA operation");
    var kind=q.GetProperty("pattern").GetString();if(kind=="SetValue")kind="Value";
    if(!current.patterns.Contains(kind))throw new InvalidOperationException("Unsupported UIA pattern");
+   if(q.TryGetProperty("requireVisible",out var visibleOnly)&&visibleOnly.GetBoolean()){
+     var rect=q.GetProperty("expectedRect").EnumerateArray().Select(v=>v.GetDouble()).ToArray();
+     if((!pinned&&(!w.active||GetForegroundWindow()!=h))||current.state!=q.GetProperty("expectedState").GetString()||current.rect.Length!=4||!rect.SequenceEqual(current.rect))
+       throw new GuardStop("wrong_target_window");
+     var center=new Pt{x=(int)(rect[0]+rect[2]/2),y=(int)(rect[1]+rect[3]/2)};
+     if(GetAncestor(WindowFromPoint(center),2)!=h)throw new GuardStop("wrong_target_window");
+     var hitElement=A.FromPoint(new System.Windows.Point(center.x,center.y));
+     var walker=TreeWalker.RawViewWalker;
+     for(var i=0;i<8&&hitElement!=null&&!Automation.Compare(hitElement,target);i++)hitElement=walker.GetParent(hitElement);
+     if(hitElement==null||!Automation.Compare(hitElement,target)||(!pinned&&GetForegroundWindow()!=h))throw new GuardStop("wrong_target_window");
+   }
    var obj=target.GetCurrentPattern(patterns[kind]);cache.Clear();
    switch(obj){
      case RangeValuePattern range:{
@@ -189,9 +226,24 @@ partial class Program {
      case ExpandCollapsePattern e:if(q.GetProperty("expand").GetBoolean())e.Expand();else e.Collapse();break;
      case ValuePattern val:
        if(current.controlType is not ("Edit" or "Document"))throw new InvalidOperationException("Unsupported text target");
-       if(!string.IsNullOrWhiteSpace(val.Current.Value))throw new InvalidOperationException("Text field is not empty");
        GuardField(target);
+       if(!string.IsNullOrWhiteSpace(val.Current.Value))throw new GuardStop("existing_text","The field already contains text.");
        var requested=q.GetProperty("value").GetString();
+       if(q.TryGetProperty("verifyText",out var verifyText)&&verifyText.GetBoolean()){
+         if(current.controlType!="Edit"||requested==null||requested.Length>512||string.IsNullOrWhiteSpace(requested)||requested.Any(char.IsControl)||
+            !q.TryGetProperty("requireVisible",out var visibleCheck)||!visibleCheck.GetBoolean())throw new GuardStop("wrong_target_window");
+         var before=ReadText(target);
+         if(before.Length>0)throw new GuardStop("existing_text","The field already contains text.");
+         void CheckTarget(){
+           var live=Info(h);
+           if(live.blocked||live.pid!=w.pid||live.title!=w.title||!target.Current.IsEnabled||target.Current.IsOffscreen||
+              Id(target)!=current.id||(!pinned&&!live.active))throw new GuardStop("wrong_target_window");
+           GuardField(target);
+         }
+         CheckTarget();
+         val.SetValue(requested);
+         return VerifyText(target,before,requested,true,CheckTarget);
+       }
        if(q.TryGetProperty("searchField",out var search)&&search.GetBoolean()){
          if(current.controlType!="Edit"||current.name is not ("Search" or "Search or start new chat")||GetForegroundWindow()!=h)
            throw new GuardStop("wrong_target_window");
@@ -199,7 +251,10 @@ partial class Program {
          GuardField(target);
          if(!target.Current.HasKeyboardFocus||GetForegroundWindow()!=h||!string.IsNullOrWhiteSpace(val.Current.Value))throw new GuardStop("wrong_target_window");
          val.SetValue(requested);
-         return new{dispatched=true,verified=val.Current.Value==requested};
+         return VerifyText(target,"",requested,true,()=>{
+           if(GetForegroundWindow()!=h||!target.Current.HasKeyboardFocus||!Automation.Compare(target,AutomationElement.FocusedElement))
+             throw new GuardStop("focus_changed","The search field lost focus.");
+         });
        }
        val.SetValue(requested);break;
      default:throw new InvalidOperationException("Unsupported UIA pattern");
@@ -226,7 +281,9 @@ partial class Program {
  static long requestId;
  static void Reply(bool ok,object result,string error=null,string reasonCode=null)=>Console.WriteLine(JsonSerializer.Serialize(new {id=requestId,ok,result,error,reasonCode,qpc=Stopwatch.GetTimestamp()}));
  [MTAThread] static void Main(string[] args){
+   if(args.SequenceEqual(new[]{"--desktop-test"})){DesktopTest();return;}
    if(args.SequenceEqual(new[]{"--tree-test"})){Fixture();return;}
+   if(args.SequenceEqual(new[]{"--readback-test"})){TestReadback();return;}
    if(args.SequenceEqual(new[]{"--filter-test"})){
      foreach(var kind in new[]{"key","mouse","move"})foreach(int flags in new[]{0,1,2,16,18,3})foreach(int delta in new[]{0,4,5}){
        bool injected=kind=="key"?flags is 2 or 16 or 18 or 3:flags is 1 or 2 or 18 or 3;

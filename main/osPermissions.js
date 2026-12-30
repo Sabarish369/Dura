@@ -14,8 +14,8 @@ function hard(label){
 }
 function needsReview(label){
  if(hard(label))return true;
- if(full())return false;
- if(automatic())return /delete|erase|uninstall|reset|publish|sign out|remove (?:file|account|device)/i.test(label);
+ if(/delete|erase|uninstall|reset|publish|sign out|remove (?:file|account|device)|\b(?:send|post|share|close|pay|submit|approve)\b/i.test(label))return true;
+ if(automatic())return false;
  return /delete|remove|send|reset|sign out|close|erase|share|publish|account|download/i.test(label);
 }
 module.exports={normalize,mode,automatic,full,hard,needsReview,configure:read=>{current=read}};

@@ -17,15 +17,19 @@ function classify(code,reason=''){
  if([1011,1013,503].includes(Number(code))||/\b503\b|overload|capacity|service.unavailable/i.test(detail)||code==='UNAVAILABLE')return 'capacity';
  return 'network';
 }
-function openSocket(geminiApiKey,quiet,receive,fail,minimal=false,model=LIVE_MODEL_CHAIN[0]){
+function openSocket(geminiApiKey,quiet,receive,fail,minimal=false,model=LIVE_MODEL_CHAIN[0],scope=capabilities.scope){
   let socket,closed=false,transportError;
-  const send=frame=>{if(!closed&&socket.readyState===1)try{socket.send(JSON.stringify(frame))}catch(e){fail(1006,e.message,false)}};
+  const send=frame=>{
+    if(closed||socket.readyState!==1)return false;
+    try{socket.send(JSON.stringify(frame));return true}
+    catch(e){fail(1006,e.message,false);return false}
+  };
     socket=new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key='+encodeURIComponent(geminiApiKey));
     socket.binaryType='arraybuffer';
     socket.onopen=()=>{
       if(closed)return;
       if(minimal)return send({setup:{model,generationConfig:{responseModalities:['AUDIO']}}});
-      const {DURA_TOOLS,SYSTEM_INSTRUCTION}=capabilities.scope();
+      const {DURA_TOOLS,SYSTEM_INSTRUCTION}=scope();
       send({setup:{model,inputAudioTranscription:{},outputAudioTranscription:{},generationConfig:{responseModalities:['AUDIO']},
       realtimeInputConfig:{automaticActivityDetection:{disabled:false,startOfSpeechSensitivity:'START_SENSITIVITY_LOW',endOfSpeechSensitivity:'END_SENSITIVITY_LOW',prefixPaddingMs:300,silenceDurationMs:900},activityHandling:quiet?'NO_INTERRUPTION':'START_OF_ACTIVITY_INTERRUPTS'},
       systemInstruction:{parts:[{text:SYSTEM_INSTRUCTION}]},tools:DURA_TOOLS}});
@@ -104,12 +108,17 @@ module.exports=function connect(key,quiet,receive,fallback,retrying,open=openSoc
     }catch(error){failed(1006,error.message)}
   }
   dial();
-  return {get ready(){return ready},send(data){if(ready&&channel)channel.send(data)},close(){stopped=true;drop()}};
+  return {get ready(){return ready},send(data){return !!(ready&&channel)&&channel.send(data)!==false},close(){stopped=true;drop()}};
 };
 function clean(key,code,reason,wasClean){
  const text=String(reason||'').replaceAll(key,'[redacted]').replaceAll(encodeURIComponent(key),'[redacted]').slice(0,400);
  return {code,reason:text,wasClean:!!wasClean,kind:classify(code,text)};
 }
+// A desktop session gets its own tool set and never inherits browser context.
+module.exports.desktop=function(key,quiet,scope,receive,fail,retrying){
+  const open=(...args)=>openSocket(...args,scope);
+  return module.exports(key,quiet,receive,fail,retrying,open);
+};
 module.exports.classify=classify;
 module.exports.priority=priority;
 module.exports.models=LIVE_MODEL_CHAIN;

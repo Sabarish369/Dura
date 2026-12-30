@@ -41,6 +41,11 @@ async function append(b,g,{cells}){
  const grid=all.at(-1);
  if(!grid?.length||grid.some(r=>r.length!==grid[0].length))throw Error('No rectangular native table found at the end of the table list');
  const values=row(cells,grid[0].length);
+ const matching=grid.slice(1).filter(r=>r[0].toLowerCase()===values[0].toLowerCase());
+ if(matching.length){
+   if(matching.length===1&&equal(matching[0],values))return {ok:true,alreadyPasted:true,verified:true};
+   throw Error('That row key already exists. Check the existing values before continuing.');
+ }
  const id=g?.tasks?.find(t=>['pending','in_progress'].includes(t.status))?.id;
  const receipt=JSON.stringify([info.id,info.section,id,values]);
  if(g?.lastTableRow===receipt&&equal(grid.at(-1),values))return {ok:true,alreadyPasted:true,verified:true};

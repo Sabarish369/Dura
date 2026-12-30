@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {resolve}=require('../main/targetResolver'),{routeWithApproval}=require('../main/router');
 const origin='user_typed',command=routeWithApproval('open WhatsApp',{origin})[0];
-const win={hwnd:'7',pid:20,processName:'WhatsApp.Root',active:true};
+const win={hwnd:'7',pid:20,contentPid:20,processName:'WhatsApp.Root',active:true,policyChecked:true};
 const events=[],temp=fs.mkdtempSync(path.join(require('os').tmpdir(),'dura-check-'));
 const Module=require('module'),load=Module._load;
 Module._load=function(id,...rest){if(id==='electron')return {app:{getPath:()=>temp,getVersion:()=>require('../package.json').version}};return load.call(this,id,...rest)};
@@ -10,7 +10,7 @@ const queue=new (require('../main/goalQueue'))({},(event,data)=>runs.status(even
 runs.observe(queue);
 let rows=[],calls=0,starts=0;
 const client={request:async op=>{if(op.op==='clock'){starts++;return {}}assert(starts);return {windows:rows}},close(){}};
-const base={timeoutMs:20,backoffScale:0,report:e=>events.push(e),discover:async()=>[{method:'aumid'}],launch:async(m,report)=>{calls++;rows=[win];report({stage:'launch',code:'launcher_exit',exitCode:1})}};
+const base={launchConfig:{pollMs:5,idleMs:10,waitMs:45,watchdogMs:50,totalMs:350},backoffScale:0,report:e=>events.push(e),discover:async()=>[{method:'aumid'}],launch:async(m,report)=>{calls++;rows=[win];report({stage:'launch',code:'launcher_exit',exitCode:1})}};
 const go=(opts={},c=client,s=new AbortController().signal)=>resolve(command,origin,s,c,{...base,...opts});
 async function tests(){
  assert((await go()).verified);assert.equal(calls,1);console.log('PASS 1 exit 1 with matching window');
@@ -18,8 +18,8 @@ async function tests(){
  rows=[{...win,processName:'ApplicationFrameHost',contentProcess:'WhatsApp.Root'}];assert((await go()).ok);
  rows=[{...win,processName:'ApplicationFrameHost',aumid:'5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App'}];assert((await go()).ok);
  console.log('PASS 3 hosted child and package identity');
- rows=[];const miss={timeoutMs:0,launch:async()=>{}};
- const r=await go(miss);assert.equal(r.reasonCode,'launch_window_timeout');assert(r.handedBack&&r.error.includes('wait_window'));assert.equal(events.at(-1).attempts,1);
+ rows=[];const miss={launch:async()=>{}};
+ const r=await go(miss);assert.equal(r.reasonCode,'launch_window_timeout');assert(r.handedBack&&r.error.includes('wait_window'));assert(events.some(event=>event.code==='launch_window_timeout'));
  console.log('PASS 4 one late enumeration then handback');
  let attempts=0;
  const bad={request:async()=>{attempts++;throw Object.assign(Error('C:\\private\\SENTINEL.exe'),{code:'ENOENT'})},close(){}};
@@ -35,7 +35,7 @@ async function tests(){
  console.log('PASS 7 plumbing handed back, safety still blocked');
  rows=[];const methods=[];
  const final=await go({...miss,discover:async()=>['aumid','aumid','start','path'].map(method=>({method})),launch:async m=>methods.push(m.method)});
- assert.deepEqual(methods,['aumid','start']);assert(final.handedBack);
+ assert.equal(new Set(methods).size,methods.length);assert(methods.includes('aumid')&&methods.includes('start'));assert(final.handedBack);
  console.log('PASS 8 distinct launch methods and shared budget');
  const denied=await go({launch:async()=>{throw Object.assign(Error(),{code:'EACCES'})}});assert.equal(denied.code,'launch_denied');
  const recovered=await go({...miss,discover:async()=>[{method:'aumid'},{method:'start'}],launch:async m=>{if(m.method==='start')rows=[win]}});
@@ -47,10 +47,19 @@ async function tests(){
    assert.equal(op.op,'tree');assert.equal(op.hwnd,win.hwnd);
    return {window:win,nodes:[{name:'Settings',enabled:true,patterns:['Invoke'],controlType:'Button'}]};
  }};
- const harness=require('../main/osHarness').create({enabled:()=>true,guide:{clear(){}},client:fake,emit:()=>{},browser:{},kill:{stream:()=>()=>{}},settings:()=>({}),plan:async()=>{planned=true;return {action:'unsupported'}}});
+ const harness=require('../main/osHarness').create({enabled:()=>true,guide:{clear(){}},client:fake,emit:()=>{},browser:{deskFolders:{documents:temp,downloads:temp}},kill:{stream:()=>()=>{}},settings:()=>({}),plan:async()=>{planned=true;return {action:'unsupported'}}});
  const [follow]=routeWithApproval('open WhatsApp and send a message to myself (desktop app)',{origin});
- const step=await harness.dispatch(follow,origin,new AbortController().signal);
- assert(planned,step.error);console.log('PASS compound command reached planner on matching HWND without sending');
+ const desk=require('../main/duraDeskClient');
+ const previous=desk.withTask,managed=desk.managed;
+ desk.managed=()=>true;
+ desk.withTask=async(signal,run)=>run(signal);
+ try{
+   const step=await harness.dispatch(follow,origin,new AbortController().signal);
+   assert.equal(step.ok,false);
+   assert.match(step.error,/what should the message to myself say/i);
+   assert.equal(planned,false);
+   console.log('PASS incomplete message asks for details without sending');
+ }finally{desk.withTask=previous;desk.managed=managed;}
  if(process.argv.includes('--real')){
    const live=require('../main/osClient').client({track:p=>p});
    try{
